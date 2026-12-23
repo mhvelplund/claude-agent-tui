@@ -5,6 +5,7 @@ use std::{
     path::PathBuf,
 };
 
+use jiff::tz::TimeZone;
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
@@ -21,6 +22,7 @@ use crate::{
     open::Launch,
     popups::{self, KEYS, Popup, Reply, SettingsPage},
     procs::Usage,
+    quota::Quota,
     settings::Settings,
 };
 
@@ -32,6 +34,7 @@ pub struct App {
     pub message: Option<String>,
     /// Shown in place of the key hints while something is going on.
     pub progress: Option<String>,
+    pub quota: Option<Quota>,
     /// Selected as soon as a session with this job id is listed.
     pub select_id: Option<String>,
     popup: Option<Popup>,
@@ -55,6 +58,8 @@ pub enum Action {
     Launch(Launch),
     Handoff(Box<Session>, PathBuf),
     Peek(Box<Session>),
+    /// Without a name, the session picks its own.
+    Rename(Box<Session>, Option<String>),
     SaveSettings,
 }
 
@@ -114,6 +119,15 @@ impl App {
                     }
                     Some(_) => {
                         self.message = Some("Only background sessions can be handed off.".into());
+                    }
+                    None => {}
+                },
+                Some('r') => match self.selected() {
+                    Some(s) if s.id.is_some() && !s.interactive => {
+                        self.popup = Some(popups::rename(s));
+                    }
+                    Some(_) => {
+                        self.message = Some("Only background sessions can be renamed.".into());
                     }
                     None => {}
                 },
@@ -273,7 +287,22 @@ impl App {
             .wrap(Wrap { trim: true })
             .block(Block::new().borders(Borders::TOP));
         frame.render_widget(details, detail_area);
+        let quota = self.quota.and_then(|quota| {
+            let text = quota.text(self.now, TimeZone::system())?;
+            Some(Line::styled(text, quota.color()))
+        });
+        // A spare column at the edge: terminals disagree on how wide the clock is.
+        let width = quota.as_ref().map_or(0, |line| line.width() as u16 + 1);
+        let [hint_area, _, quota_area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(width.min(1)),
+            Constraint::Length(width),
+        ])
+        .areas(hint_area);
         frame.render_widget(hint, hint_area);
+        if let Some(quota) = quota {
+            frame.render_widget(quota, quota_area);
+        }
         if let Some(popup) = &mut self.popup {
             popup.draw(frame, &self.settings);
         }
@@ -564,7 +593,7 @@ mod tests {
 
     #[test]
     fn escape_closes_a_popup_and_keys_do_not_reach_the_table() {
-        for key in ['?', ',', 'n', 'h'] {
+        for key in ['?', ',', 'n', 'h', 'r'] {
             let mut app = alpha();
             press(&mut app, &[KeyCode::Char(key)]);
             assert!(app.popup.is_some(), "{key}");
@@ -577,7 +606,7 @@ mod tests {
 
     #[test]
     fn popups_fit_any_screen() {
-        for key in ['?', ',', 'n', 'h'] {
+        for key in ['?', ',', 'n', 'h', 'r'] {
             for (width, height) in [(1, 1), (10, 3), (30, 8), (200, 60)] {
                 let mut app = alpha();
                 press(&mut app, &[KeyCode::Char(key)]);
@@ -713,6 +742,51 @@ mod tests {
         app.sessions[0].interactive = true;
         press(&mut app, &[KeyCode::Char('h')]);
         assert!(app.popup.is_none() && app.message.is_some());
+    }
+
+    #[test]
+    fn rename_starts_from_the_current_name() {
+        let mut app = alpha();
+        let renamed_to = |action| match action {
+            Action::Rename(session, name) if session.name == "alpha" => name,
+            other => panic!("{other:?}"),
+        };
+        press(&mut app, &[KeyCode::Char('r')]);
+        type_in(&mut app, " two");
+        assert_eq!(
+            renamed_to(press(&mut app, &[KeyCode::Enter])).as_deref(),
+            Some("alpha two")
+        );
+        assert!(app.popup.is_none());
+
+        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            press(&mut app, &[KeyCode::Char('r')]);
+            let action = app.on_key(KeyEvent::new(KeyCode::Enter, modifiers));
+            assert_eq!(renamed_to(action), None, "{modifiers:?}");
+        }
+        press(&mut app, &[KeyCode::Char('r')]);
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(
+            renamed_to(press(&mut app, &[KeyCode::Enter])),
+            None,
+            "empty"
+        );
+    }
+
+    #[test]
+    fn quota_sits_in_the_bottom_right_corner() {
+        let mut app = alpha();
+        let json = r#"{"usedPercentage":81,"resetsAt":72000000}"#;
+        app.quota = Some(serde_json::from_str(json).unwrap());
+        let buffer = render(&mut app);
+        let (y, line) = line_of(&buffer, "81%");
+        assert_eq!(y, buffer.area.height - 1);
+        assert!(line.trim_end().chars().count() > 90, "{line:?}");
+        app.now = 72_000_000;
+        assert!(
+            !lines(&render(&mut app)).join("").contains("81%"),
+            "has reset"
+        );
     }
 
     #[test]

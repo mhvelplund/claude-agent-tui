@@ -8,6 +8,8 @@ mod open;
 mod picker;
 mod popups;
 mod procs;
+mod quota;
+mod rename;
 mod settings;
 mod transcript;
 mod ui;
@@ -38,6 +40,7 @@ use crate::{
     handoff::{Handoff, Next},
     open::Launch,
     procs::Usage,
+    quota::Quota,
     settings::Settings,
     transcript::Transcripts,
     ui::{Action, App},
@@ -49,6 +52,7 @@ struct Snapshot {
     /// `Err` keeps the last good list on screen.
     sessions: Result<Vec<Session>, String>,
     usage: HashMap<u32, Usage>,
+    quota: Option<Quota>,
 }
 
 fn main() -> Result<()> {
@@ -91,7 +95,12 @@ fn refresh() -> Result<Receiver<Snapshot>> {
                 .filter_map(|s| s.pid)
                 .filter_map(|pid| Some((pid, procs::tree_usage(&procs, pid)?)))
                 .collect();
-            if sender.send(Snapshot { sessions, usage }).is_err() {
+            let snapshot = Snapshot {
+                sessions,
+                usage,
+                quota: Quota::read(),
+            };
+            if sender.send(snapshot).is_err() {
                 break;
             }
             thread::sleep(REFRESH);
@@ -118,6 +127,7 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
         let mut refreshed = false;
         for snapshot in snapshots.try_iter() {
             app.usage = snapshot.usage;
+            app.quota = snapshot.quota;
             match snapshot.sessions {
                 Ok(sessions) => {
                     app.set_sessions(sessions);
@@ -152,6 +162,7 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
             Action::Launch(launch) => work.launch(launch),
             Action::Handoff(session, path) => work.hand_off(*session, path),
             Action::Peek(session) => work.peek(*session),
+            Action::Rename(session, name) => work.rename(*session, name),
         }
     }
 }
@@ -223,6 +234,8 @@ enum Report {
     Copied(PathBuf, Result<String, String>),
     HandedOff(String),
     Peeked(String, Result<String, String>),
+    /// The old name, and what the session said.
+    Renamed(String, Result<String, String>),
 }
 
 /// Commands too slow to wait for. Each runs on its own thread and reports back.
@@ -233,6 +246,7 @@ struct Work {
     peeking: Option<String>,
     launching: usize,
     finishing: usize,
+    renaming: Vec<String>,
 }
 
 impl Work {
@@ -245,6 +259,7 @@ impl Work {
             peeking: None,
             launching: 0,
             finishing: 0,
+            renaming: Vec::new(),
         }
     }
 
@@ -281,6 +296,17 @@ impl Work {
                     open::capture(&open::peek(), None, &excerpt)
                 });
             Report::Peeked(session.name, summary)
+        });
+    }
+
+    fn rename(&mut self, session: Session, name: Option<String>) {
+        if self.renaming.contains(&session.name) {
+            return;
+        }
+        self.renaming.push(session.name.clone());
+        self.start(move || {
+            let result = rename::rename(&session, name.as_deref());
+            Report::Renamed(session.name, result)
         });
     }
 
@@ -373,6 +399,13 @@ impl Work {
                     self.finishing -= 1;
                     app.message = Some(message);
                 }
+                Report::Renamed(old, result) => {
+                    self.renaming.retain(|name| *name != old);
+                    app.message = Some(match result {
+                        Ok(said) => said,
+                        Err(error) => format!("Could not rename {old}: {error}"),
+                    });
+                }
                 Report::Peeked(name, result) => {
                     self.peeking = None;
                     match result {
@@ -392,6 +425,9 @@ impl Work {
         }
         if let Some(name) = &self.peeking {
             parts.push(format!("Peeking at {name}…"));
+        }
+        for name in &self.renaming {
+            parts.push(format!("Renaming {name}…"));
         }
         for handoff in &self.handoffs {
             let stage = match handoff.copy {

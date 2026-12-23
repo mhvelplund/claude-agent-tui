@@ -76,6 +76,11 @@ impl TextBox {
             return true;
         }
         match key.code {
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                let start = self.here().1.start;
+                self.chars.drain(start..self.cursor);
+                self.cursor = start;
+            }
             KeyCode::Enter if self.multiline => self.insert("\n"),
             KeyCode::Backspace if self.cursor > 0 => {
                 self.cursor -= 1;

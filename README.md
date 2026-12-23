@@ -22,6 +22,7 @@ cargo install --path .   # then: claude-agent-tui
 | `n`                             | start a new background agent                             |
 | `h`                             | write a handoff document and stop the background session |
 | `p`                             | peek: a summary and progress estimate                    |
+| `r`                             | rename the background session                             |
 | `s`                             | `claude stop` the selected background session            |
 | `x` / `Del`                     | `claude rm` it, immediately and without asking           |
 | `,` / `Ctrl+,` / `AltGr+,`      | settings: columns and sorting                            |
@@ -59,6 +60,16 @@ without asking (`acceptEdits`), is told to touch only the document, and shows as
 percentage is Haiku's estimate from the agent's own plan; the agent isn't asked, so it isn't disturbed. Nothing is saved,
 but each peek uses a little of your plan's usage.
 
+## Rename
+
+`r` opens a box with the current name. `Enter` sets it. `Shift+Enter`, or `Enter` on an empty box, has the session pick
+its own name, like `/rename` without a name. `Ctrl+U` clears the box. Some terminals can't tell `Shift+Enter` from `Enter`
+unless they are set up for it; Claude Code's `/terminal-setup` does that for VS Code.
+
+A running session is renamed by briefly attaching to it in a hidden terminal and typing `/rename`. That is refused if its
+prompt holds a draft or a question. If you have the session open in another terminal, that one is disconnected; the
+session keeps running.
+
 ## Settings
 
 `,` picks the visible columns, the column to sort by (it can be hidden) and the order. Missing values sort last. Settings
@@ -86,6 +97,10 @@ are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPD
   not on the list it is the number of tokens. This format is undocumented too.
 - `RUNTIME`: time since the session was created, including time spent waiting. It stops when the session is done, stopped
   or failed.
+- The bottom right corner shows how much of your 5-hour usage limit is spent and when it resets. Claude Code gives this
+  only to its status line, so it appears only if your status line script saves it to `~/.claude/cache/rate-limit-5h.json`
+  as `{"usedPercentage": 26, "resetsAt": <milliseconds since 1970>}`. It is as fresh as the last status line update, and
+  hidden once the reset time has passed.
 - Summary and counts: `jobs/<id>/state.json` under `~/.claude` (or `CLAUDE_CONFIG_DIR`). This format is undocumented, so
   a Claude Code update could blank these columns.
 - CPU (percent of the whole machine) and memory: the session's process and its descendants.

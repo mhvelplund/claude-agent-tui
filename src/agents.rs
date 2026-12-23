@@ -1,7 +1,7 @@
 //! The session list: `claude agents --json --all` merged with per-job state files.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, fs,
     path::PathBuf,
     process::{Command, Stdio},
@@ -138,9 +138,16 @@ pub fn build(
 ) -> Result<Vec<Session>> {
     let raw: Vec<RawAgent> =
         serde_json::from_str(agents_json).context("unexpected `claude agents` output")?;
+    let background: HashSet<String> = raw
+        .iter()
+        .filter(|agent| agent.id.is_some())
+        .map(|agent| agent.session_id.clone())
+        .collect();
     Ok(raw
         .into_iter()
         .filter(|agent| agent.name.as_deref() != Some(PEEK_NAME))
+        // Renaming a stopped background session briefly runs it a second time.
+        .filter(|agent| agent.id.is_some() || !background.contains(&agent.session_id))
         .map(|agent| {
             let job = agent
                 .id
@@ -424,6 +431,14 @@ mod tests {
     fn peeks_are_not_listed() {
         let peek = format!(r#"[{{"kind":"interactive","sessionId":"s","name":"{PEEK_NAME}"}}]"#);
         assert!(build(&peek, |_| None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_background_session_is_listed_once() {
+        let twice = format!(r#"[{BACKGROUND},{{"kind":"interactive","sessionId":"s1"}}]"#);
+        let list = build(&twice, |_| None).unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].interactive);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
@@ -22,8 +22,8 @@ use crate::{
 };
 
 /// Keys, the hint in the footer (if it has room there) and what the help popup says.
-pub const KEYS: [(&str, &str, &str); 11] = [
-    ("↑ ↓ / j k / wheel", "↑/↓ select", "Select a session."),
+pub const KEYS: [(&str, &str, &str); 12] = [
+    ("↑ ↓ / j k / wheel", "", "Select a session."),
     ("Enter / click", "enter open", "Open the session."),
     (
         "n",
@@ -39,6 +39,11 @@ pub const KEYS: [(&str, &str, &str); 11] = [
         "p",
         "p peek",
         "Have Haiku sum up the session and how far along it is.",
+    ),
+    (
+        "r",
+        "r rename",
+        "Rename a background session, or let it pick its own name.",
     ),
     ("s", "s stop", "Stop the selected background session."),
     (
@@ -72,6 +77,7 @@ pub enum Popup {
     NewAgent(NewAgent),
     /// Where to save a session's handoff document.
     Handoff(Box<Session>, Picker),
+    Rename(Box<Session>, TextBox),
 }
 
 /// What a popup wants after a key.
@@ -107,6 +113,24 @@ impl Popup {
                 Outcome::Cancelled => Reply::Close,
                 Outcome::Chosen(folder) => Reply::Switch(Popup::NewAgent(NewAgent::new(folder))),
             },
+            Popup::Rename(session, name) => {
+                // Some terminals send Shift+Enter as Alt+Enter, and some as plain Enter;
+                // there, an empty box does the same.
+                let held = KeyModifiers::SHIFT | KeyModifiers::ALT;
+                match key.code {
+                    KeyCode::Esc => Reply::Close,
+                    KeyCode::Enter => {
+                        let name = name.text().trim().to_string();
+                        let automatic = name.is_empty() || key.modifiers.intersects(held);
+                        let name = (!automatic).then_some(name);
+                        Reply::Finish(Action::Rename(session.clone(), name))
+                    }
+                    _ => {
+                        name.on_key(key);
+                        Reply::Stay
+                    }
+                }
+            }
             Popup::Handoff(session, picker) => match picker.on_key(key) {
                 Outcome::Open => Reply::Stay,
                 Outcome::Cancelled => Reply::Close,
@@ -117,10 +141,10 @@ impl Popup {
 
     /// Text pasted as one piece; ignored where there's nothing to type in.
     pub fn paste(&mut self, text: &str) {
-        if let Popup::NewAgent(form) = self
-            && form.focus == Focus::Prompt
-        {
-            form.prompt.insert(text);
+        match self {
+            Popup::NewAgent(form) if form.focus == Focus::Prompt => form.prompt.insert(text),
+            Popup::Rename(_, name) => name.insert(text),
+            _ => {}
         }
     }
 
@@ -137,6 +161,14 @@ impl Popup {
             Popup::Folder(picker) => {
                 let area = open_box(frame, " Start folder for the new agent ", 76, 20);
                 picker.draw(frame, area);
+            }
+            Popup::Rename(session, name) => {
+                let title = format!(" Rename {} ", session.name);
+                let area = open_box(frame, &title, 76, 5);
+                let [text, _, foot] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
+                name.draw(frame, text, true);
+                let hint = "enter rename · shift+enter or empty: pick its own · esc cancel";
+                frame.render_widget(Line::from(hint).dim(), foot);
             }
             Popup::Handoff(session, picker) => {
                 let title = format!(" Save handoff from {} ", session.name);
@@ -459,6 +491,11 @@ pub fn new_agent(selected: Option<&Session>) -> Popup {
         None => std::env::current_dir().unwrap_or_default(),
     };
     Popup::Folder(Picker::folder(&start))
+}
+
+pub fn rename(session: &Session) -> Popup {
+    let name = TextBox::single(&session.name);
+    Popup::Rename(Box::new(session.clone()), name)
 }
 
 pub fn handoff(session: &Session) -> Popup {
