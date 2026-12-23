@@ -75,3 +75,19 @@ I'll build it inline, with no subagents.
 - `cargo run`: compare rows and statuses with `claude agents`, and CPU/mem with Task Manager.
 - Start a throwaway `claude --bg --model haiku` agent that launches a subagent, a background shell and a monitor. Check the counts against its `state.json`, and that it turns yellow when it asks a question. This uses a small amount of your plan's usage. Remove it afterwards with `claude rm`.
 - Attach, detach and check the dashboard redraws cleanly, with keys and mouse still working. You'd run this step in your real terminal, since I can't drive an interactive console from here.
+
+## Revision: columns, settings, new agent, handoff and peek (0.2.0)
+**Your decisions**
+- `h` is handoff and `?` is help.
+- `RUNTIME` is age since creation, frozen when finished. `CTX` is a percentage, or tokens if the window size is unknown.
+- After starting an agent the dashboard stays open with it selected. New agents default to plan mode.
+- A handed-off session never runs again; the document has to be enough for another agent to continue.
+- A peek includes how much of the planned work is done.
+
+**My calls**
+- Handoff is written by a temporary copy. Continuing the session itself keeps its saved mode, and in plan mode it waits at a permission prompt. `--add-dir` refuses untrusted folders, so the copy gets a rule for the one file instead.
+- Peek estimates progress from the transcript. The CLI can't question a running agent without interrupting it.
+- Both pickers are drawn in the terminal rather than native, so they work over SSH.
+- `,` is bound as well as `Ctrl+,`, which Windows Terminal and VS Code keep for themselves.
+- Hidden columns are saved rather than visible ones, so new columns start out visible.
+- The mouse is ignored while a popup is open.
