@@ -98,8 +98,8 @@ are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPD
 - `RUNTIME`: time since the session was created, including time spent waiting. It stops when the session is done, stopped
   or failed.
 - The bottom right corner shows how much of your 5-hour usage limit is spent and when it resets, from `claude -p "/usage"`.
-  Asking uses none of your quota. It is checked every 5 minutes, so it can lag a little, and it only shows with a Claude
-  subscription.
+  Asking uses none of your quota. It is checked every minute while any session is working, and every 5 minutes otherwise or
+  after a failed check. It only shows with a Claude subscription.
 - Summary and counts: `jobs/<id>/state.json` under `~/.claude` (or `CLAUDE_CONFIG_DIR`). This format is undocumented, so
   a Claude Code update could blank these columns.
 - CPU (percent of the whole machine) and memory: the session's process and its descendants.

@@ -19,7 +19,11 @@ use std::{
     fs,
     io::stdout,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -36,7 +40,7 @@ use ratatui::{
 };
 
 use crate::{
-    agents::Session,
+    agents::{Session, Status},
     handoff::{Handoff, Next},
     open::Launch,
     procs::Usage,
@@ -139,6 +143,8 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
         }
         if refreshed {
             work.follow(&mut app);
+            let working = app.sessions.iter().any(|s| s.status == Status::Working);
+            work.working.store(working, Ordering::Relaxed);
         }
         work.receive(&mut app);
         terminal.draw(|frame| app.draw(frame))?;
@@ -242,6 +248,8 @@ struct Work {
     launching: usize,
     finishing: usize,
     renaming: Vec<String>,
+    /// Whether any session is working; decides how often the quota is checked.
+    working: Arc<AtomicBool>,
 }
 
 impl Work {
@@ -255,6 +263,7 @@ impl Work {
             launching: 0,
             finishing: 0,
             renaming: Vec::new(),
+            working: Arc::default(),
         }
     }
 
@@ -268,8 +277,11 @@ impl Work {
 
     fn watch_quota(&self) {
         let sender = self.sender.clone();
+        let working = self.working.clone();
         thread::spawn(move || {
-            quota::watch(now, |quota| sender.send(Report::Quota(quota)).is_ok());
+            quota::watch(now, &working, |quota| {
+                sender.send(Report::Quota(quota)).is_ok()
+            });
         });
     }
 

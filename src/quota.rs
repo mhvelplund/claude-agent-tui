@@ -3,16 +3,22 @@
 //! In print mode that command answers without a model request, so asking costs nothing.
 //! Its text isn't a documented format: if it changes, the display disappears.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::Duration,
+};
 
 use jiff::{Timestamp, tz::TimeZone};
 use ratatui::style::Color;
 
 use crate::{agents::HELPER_NAME, open};
 
-/// The service behind `/usage` limits how often it can be asked.
-const EVERY: Duration = Duration::from_secs(5 * 60);
-const HOUR: i64 = 60 * 60 * 1000;
+const MINUTE: i64 = 60 * 1000;
+const HOUR: i64 = 60 * MINUTE;
+/// Time between checks. The service behind `/usage` limits how often it can be asked.
+const WORKING: i64 = MINUTE;
+const IDLE: i64 = 5 * MINUTE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quota {
@@ -57,15 +63,6 @@ impl Quota {
         })
     }
 
-    /// How long this figure is good for.
-    pub fn lasts(&self, now: i64) -> Duration {
-        match self.resets_at {
-            // A little late, so the new period has surely begun.
-            Some(at) => EVERY.min(Duration::from_millis((at - now).max(0) as u64 + 10_000)),
-            None => EVERY,
-        }
-    }
-
     /// `None` once the limit has reset, since the old figure no longer holds.
     pub fn text(&self, now: i64, zone: TimeZone) -> Option<String> {
         let Some(at) = self.resets_at else {
@@ -91,15 +88,34 @@ impl Quota {
     }
 }
 
-/// Fetches forever, handing over each figure. A failed attempt keeps the last one.
-pub fn watch(now: impl Fn() -> i64, mut found: impl FnMut(Quota) -> bool) {
+/// Fetches for as long as `found` returns true. `working` says whether any session is
+/// spending quota right now.
+pub fn watch(now: impl Fn() -> i64, working: &AtomicBool, mut found: impl FnMut(Quota) -> bool) {
     loop {
         let quota = Quota::fetch(now());
         if quota.is_some_and(|quota| !found(quota)) {
             return;
         }
-        std::thread::sleep(quota.map_or(EVERY, |quota| quota.lasts(now())));
+        let asked = now();
+        while !due(quota, asked, now(), working.load(Ordering::Relaxed)) {
+            thread::sleep(Duration::from_secs(1));
+        }
     }
+}
+
+/// Whether to ask again. After a failure, which may mean asking too often, this holds
+/// back even while sessions work; the last figure stays on screen.
+fn due(last: Option<Quota>, asked: i64, now: i64, working: bool) -> bool {
+    let wait = if working && last.is_some() {
+        WORKING
+    } else {
+        IDLE
+    };
+    // A little after a reset, so the new period has surely begun.
+    let reset = last
+        .and_then(|quota| quota.resets_at)
+        .is_some_and(|at| now >= at + 10_000);
+    now - asked >= wait || reset
 }
 
 /// Hour and minute of `8pm`, `8:30pm` or `20:30`.
@@ -134,7 +150,7 @@ fn next((hour, minute): (i8, i8), now: i64, zone: TimeZone) -> Option<i64> {
             Some(at.ok()?.timestamp().as_millisecond())
         })
         .find(|at| *at > now)
-        .filter(|at| at - now <= 5 * HOUR + HOUR / 60)
+        .filter(|at| at - now <= 5 * HOUR + MINUTE)
 }
 
 #[cfg(test)]
@@ -201,7 +217,27 @@ mod tests {
         let text = |now| quota.text(now, TimeZone::UTC);
         assert_eq!(text(0).as_deref(), Some("⏳ 26% ⏲️ 20:00"));
         assert_eq!(text(20 * HOUR), None);
-        assert_eq!(quota.lasts(0), EVERY);
-        assert_eq!(quota.lasts(20 * HOUR - 1000), Duration::from_secs(11));
+    }
+
+    #[test]
+    fn checks_every_minute_while_sessions_work() {
+        let quota = Some(sample(26, 20 * HOUR));
+        assert!(!due(quota, 0, MINUTE - 1, true));
+        assert!(due(quota, 0, MINUTE, true));
+        assert!(!due(quota, 0, 5 * MINUTE - 1, false));
+        assert!(due(quota, 0, 5 * MINUTE, false));
+    }
+
+    #[test]
+    fn holds_back_after_a_failure() {
+        assert!(!due(None, 0, 5 * MINUTE - 1, true));
+        assert!(due(None, 0, 5 * MINUTE, true));
+    }
+
+    #[test]
+    fn checks_right_after_a_reset() {
+        let (quota, asked) = (Some(sample(26, 20 * HOUR)), 20 * HOUR - 1000);
+        assert!(!due(quota, asked, 20 * HOUR, false));
+        assert!(due(quota, asked, 20 * HOUR + 10_000, false));
     }
 }
