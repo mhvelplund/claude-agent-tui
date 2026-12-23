@@ -2,15 +2,22 @@
 
 mod agents;
 mod columns;
+mod form;
+mod handoff;
 mod open;
+mod picker;
+mod popups;
 mod procs;
+mod settings;
 mod transcript;
 mod ui;
 
 use std::{
     collections::HashMap,
+    fs,
     io::stdout,
-    sync::mpsc::{self, Receiver},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::Duration,
 };
@@ -20,16 +27,21 @@ use jiff::Timestamp;
 use ratatui::{
     DefaultTerminal,
     crossterm::{
-        event::{
-            self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind,
-            KeyModifiers, MouseButton, MouseEventKind,
-        },
+        event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind},
         execute,
         terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
 };
 
-use crate::{agents::Session, procs::Usage, transcript::Transcripts, ui::App};
+use crate::{
+    agents::Session,
+    handoff::{Handoff, Next},
+    open::Launch,
+    procs::Usage,
+    settings::Settings,
+    transcript::Transcripts,
+    ui::{Action, App},
+};
 
 const REFRESH: Duration = Duration::from_secs(2);
 
@@ -48,13 +60,13 @@ fn main() -> Result<()> {
     let mut terminal = ratatui::init();
     let restore = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(stdout(), DisableMouseCapture);
+        let _ = capture_input(false);
         restore(info);
     }));
-    let result = execute!(stdout(), EnableMouseCapture)
+    let result = capture_input(true)
         .map_err(Into::into)
         .and_then(|()| run(&mut terminal, &snapshots));
-    let _ = execute!(stdout(), DisableMouseCapture);
+    let _ = capture_input(false);
     ratatui::restore();
     result
 }
@@ -95,15 +107,20 @@ fn now() -> i64 {
 
 fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result<()> {
     let mut app = App::default();
+    app.settings = Settings::load();
+    let mut work = Work::new();
     app.message = Some("Loading…".into());
     // A refresh error is cleared by the next good one; other messages by input.
     let mut stale = true;
     loop {
+        app.now = now();
+        let mut refreshed = false;
         for snapshot in snapshots.try_iter() {
             app.usage = snapshot.usage;
             match snapshot.sessions {
                 Ok(sessions) => {
                     app.set_sessions(sessions);
+                    refreshed = true;
                     if stale {
                         app.message = None;
                         stale = false;
@@ -115,47 +132,227 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
                 }
             }
         }
-        app.now = now();
+        if refreshed {
+            work.follow(&mut app);
+        }
+        work.receive(&mut app);
         terminal.draw(|frame| app.draw(frame))?;
         if !event::poll(Duration::from_millis(200))? {
             continue;
         }
-        let open = match event::read()? {
+        let action = match event::read()? {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
-                app.message = None;
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        return Ok(());
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => app.move_by(-1),
-                    KeyCode::Down | KeyCode::Char('j') => app.move_by(1),
-                    KeyCode::Char('s') => manage_selected(&mut app, "stop"),
-                    KeyCode::Delete | KeyCode::Char('x') => manage_selected(&mut app, "rm"),
-                    _ => {}
+                // Windows sends a paste as key presses. A tab with more input right
+                // behind it is pasted text, not a move to the next field.
+                if key.code == KeyCode::Tab && app.takes_tabs() && event::poll(Duration::ZERO)? {
+                    app.paste("\t");
+                    continue;
                 }
-                key.code == KeyCode::Enter
+                app.on_key(key)
             }
-            Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::Down(MouseButton::Left) => {
-                    app.message = None;
-                    app.select_at(mouse.column, mouse.row)
-                }
-                MouseEventKind::ScrollUp => {
-                    app.move_by(-1);
-                    false
-                }
-                MouseEventKind::ScrollDown => {
-                    app.move_by(1);
-                    false
-                }
-                _ => false,
-            },
-            _ => false,
+            Event::Paste(text) => {
+                app.paste(&text);
+                Action::None
+            }
+            Event::Mouse(mouse) if app.on_mouse(mouse) => Action::Open,
+            _ => Action::None,
         };
-        if open {
-            open_selected(terminal, &mut app)?;
+        match action {
+            Action::None => {}
+            Action::Quit => return Ok(()),
+            Action::Open => open_selected(terminal, &mut app)?,
+            Action::Manage(verb) => manage_selected(&mut app, verb),
+            Action::SaveSettings => {
+                if let Err(error) = app.settings.save() {
+                    app.message = Some(format!("Settings not saved: {error:#}"));
+                }
+            }
+            Action::Launch(launch) => work.launch(launch),
+            Action::Handoff(session, path) => work.hand_off(*session, path),
+            Action::Peek(session) => work.peek(*session),
         }
+    }
+}
+
+/// What a finished command means for the dashboard.
+enum Report {
+    Launched(Result<String, String>),
+    /// The copy that writes a handoff document, by the document's path.
+    Copied(PathBuf, Result<String, String>),
+    HandedOff(String),
+    Peeked(String, Result<String, String>),
+}
+
+/// Commands too slow to wait for. Each runs on its own thread and reports back.
+struct Work {
+    sender: Sender<Report>,
+    reports: Receiver<Report>,
+    handoffs: Vec<Handoff>,
+    peeking: Option<String>,
+    launching: usize,
+}
+
+impl Work {
+    fn new() -> Self {
+        let (sender, reports) = mpsc::channel();
+        Self {
+            sender,
+            reports,
+            handoffs: Vec::new(),
+            peeking: None,
+            launching: 0,
+        }
+    }
+
+    fn start(&self, job: impl FnOnce() -> Report + Send + 'static) {
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            // No one is listening once the dashboard has quit.
+            let _ = sender.send(job());
+        });
+    }
+
+    fn launch(&mut self, launch: Launch) {
+        self.launching += 1;
+        self.start(move || {
+            Report::Launched(open::capture(&launch.args(), Some(&launch.folder), ""))
+        });
+    }
+
+    fn peek(&mut self, session: Session) {
+        // One at a time.
+        if self.peeking.is_some() {
+            return;
+        }
+        self.peeking = Some(session.name.clone());
+        self.start(move || {
+            let summary = agents::config_dir()
+                .and_then(|dir| transcript::find(&dir.join("projects"), &session.session_id))
+                .ok_or_else(|| "That session has no transcript to read yet.".to_string())
+                .and_then(|path| {
+                    fs::read(&path).map_err(|e| format!("could not read the transcript: {e}"))
+                })
+                .and_then(|bytes| {
+                    let excerpt = transcript::excerpt(&String::from_utf8_lossy(&bytes));
+                    open::capture(&open::peek(), None, &excerpt)
+                });
+            Report::Peeked(session.name, summary)
+        });
+    }
+
+    fn hand_off(&mut self, session: Session, path: PathBuf) {
+        self.handoffs.push(Handoff::new(&session, path.clone()));
+        self.start(move || {
+            let copy = || {
+                if session.pid.is_some()
+                    && let open::Plan::Run { args, .. } = open::manage(&session, "stop")
+                {
+                    open::capture(&args, None, "")?;
+                }
+                let args = open::copy_for_handoff(&session, &path);
+                let said = open::capture(&args, Some(Path::new(&session.cwd)), "")?;
+                open::started_id(&said)
+                    .map(String::from)
+                    .ok_or_else(|| format!("unexpected reply: {}", open::one_line(&said)))
+            };
+            let copied = copy();
+            Report::Copied(path, copied)
+        });
+    }
+
+    /// Moves handoffs along after a refresh.
+    fn follow(&mut self, app: &mut App) {
+        for mut handoff in std::mem::take(&mut self.handoffs) {
+            let written = handoff.written();
+            match handoff.step(&app.sessions, written) {
+                Next::Wait => self.handoffs.push(handoff),
+                Next::GiveUp(why) => {
+                    app.message = Some(format!("Handoff of {} stopped: {why}.", handoff.name));
+                }
+                Next::Finish => self.finish(handoff, &app.sessions),
+            }
+        }
+    }
+
+    /// Stops the copy, and removes it where that can't take a worktree with it.
+    fn finish(&self, handoff: Handoff, sessions: &[Session]) {
+        let copy = sessions.iter().find(|s| s.id == handoff.copy).cloned();
+        self.start(move || {
+            let mut problem = String::new();
+            if let Some(copy) = copy {
+                let mut verbs = Vec::new();
+                if copy.pid.is_some() {
+                    verbs.push("stop");
+                }
+                if !handoff::in_worktree(Path::new(&copy.cwd)) {
+                    verbs.push("rm");
+                }
+                for verb in verbs {
+                    if let open::Plan::Run { args, .. } = open::manage(&copy, verb)
+                        && let Err(error) = open::capture(&args, None, "")
+                    {
+                        problem = format!(" Its copy is still there: {error}");
+                        break;
+                    }
+                }
+            }
+            let path = handoff.path.display();
+            Report::HandedOff(format!("Handoff written to {path}.{problem}"))
+        });
+    }
+
+    fn receive(&mut self, app: &mut App) {
+        for report in self.reports.try_iter().collect::<Vec<_>>() {
+            match report {
+                Report::Launched(result) => {
+                    self.launching -= 1;
+                    app.message = Some(match result {
+                        Ok(said) => {
+                            app.select_id = open::started_id(&said).map(String::from);
+                            "Agent started.".into()
+                        }
+                        Err(error) => error,
+                    });
+                }
+                Report::Copied(path, Ok(id)) => {
+                    let waiting = |h: &&mut Handoff| h.copy.is_none() && h.path == path;
+                    if let Some(handoff) = self.handoffs.iter_mut().find(waiting) {
+                        handoff.copy = Some(id);
+                    }
+                }
+                Report::Copied(path, Err(error)) => {
+                    self.handoffs.retain(|h| h.copy.is_some() || h.path != path);
+                    app.message = Some(format!("Handoff failed: {error}"));
+                }
+                Report::HandedOff(message) => app.message = Some(message),
+                Report::Peeked(name, result) => {
+                    self.peeking = None;
+                    match result {
+                        Ok(summary) => app.show(&format!("Peek at {name}"), summary),
+                        Err(error) => app.message = Some(format!("Peek failed: {error}")),
+                    }
+                }
+            }
+        }
+        app.progress = self.progress();
+    }
+
+    fn progress(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.launching > 0 {
+            parts.push("Starting agent…".into());
+        }
+        if let Some(name) = &self.peeking {
+            parts.push(format!("Peeking at {name}…"));
+        }
+        for handoff in &self.handoffs {
+            let stage = match handoff.copy {
+                None => "stopping it",
+                Some(_) => "a copy is writing the document",
+            };
+            parts.push(format!("Handing off {}: {stage}…", handoff.name));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
 
@@ -167,8 +364,24 @@ fn manage_selected(app: &mut App, verb: &str) {
     app.message = Some(match open::manage(session, verb) {
         open::Plan::Refuse(why) => why.into(),
         // The working directory is irrelevant here and may be gone by now.
-        open::Plan::Run { args, .. } => open::capture(&args).unwrap_or_else(|error| error),
+        open::Plan::Run { args, .. } => {
+            open::capture(&args, None, "").map_or_else(|e| e, |said| open::one_line(&said))
+        }
     });
+}
+
+/// Mouse events and, where pastes come as one event, those too.
+fn capture_input(on: bool) -> std::io::Result<()> {
+    if on {
+        execute!(stdout(), EnableMouseCapture)?;
+        #[cfg(unix)]
+        execute!(stdout(), event::EnableBracketedPaste)?;
+    } else {
+        #[cfg(unix)]
+        execute!(stdout(), event::DisableBracketedPaste)?;
+        execute!(stdout(), DisableMouseCapture)?;
+    }
+    Ok(())
 }
 
 /// Gives the terminal to `claude` until it exits.
@@ -185,14 +398,16 @@ fn open_selected(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     };
 
     // Mouse capture goes first: disabling it restores the console mode it saved.
-    execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen)?;
+    capture_input(false)?;
+    execute!(stdout(), LeaveAlternateScreen)?;
     disable_raw_mode()?;
     terminal.show_cursor()?;
 
     let outcome = open::run(&args, &cwd);
 
     enable_raw_mode()?;
-    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(stdout(), EnterAlternateScreen)?;
+    capture_input(true)?;
     terminal.clear()?;
     // Drop input typed or clicked for the child, so it can't reopen a session.
     while event::poll(Duration::ZERO)? {

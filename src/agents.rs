@@ -16,7 +16,7 @@ use crate::transcript::{Latest, Transcripts};
 /// Marks the dashboard's own short-lived peeks, which are not worth a row.
 pub const PEEK_NAME: &str = "claude-agent-tui-peek";
 
-/// Declared in display order: rows are sorted by this.
+/// Declared in sort order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Status {
     Waiting,
@@ -262,7 +262,7 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// Adds ended interactive sessions back as stopped, and sorts.
+    /// Adds ended interactive sessions back as stopped.
     pub fn update(&mut self, mut current: Vec<Session>, now: i64) -> Vec<Session> {
         for s in current.iter().filter(|s| s.interactive) {
             self.interactive.insert(s.session_id.clone(), s.clone());
@@ -277,9 +277,6 @@ impl Tracker {
             old.ended.get_or_insert(now);
             current.push(old.clone());
         }
-        current.sort_by(|a, b| {
-            (a.status, &a.name, &a.session_id).cmp(&(b.status, &b.name, &b.session_id))
-        });
         current
     }
 }
@@ -484,19 +481,5 @@ mod tests {
             Some(6000),
             "frozen when first missed"
         );
-    }
-
-    #[test]
-    fn rows_sort_by_status_then_name() {
-        let out = Tracker::default().update(
-            vec![
-                session("c", false, Status::Done),
-                session("b", false, Status::Waiting),
-                session("a", false, Status::Done),
-            ],
-            0,
-        );
-        let names: Vec<_> = out.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["b", "a", "c"]);
     }
 }

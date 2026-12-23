@@ -124,6 +124,92 @@ fn latest(entry: &Value) -> Option<Latest> {
     })
 }
 
+/// Material for a peek: the first request, every plan and task list, and the latest
+/// activity.
+pub fn excerpt(text: &str) -> String {
+    const PLANS: usize = 15_000;
+    const RECENT: usize = 40_000;
+    let mut first = None;
+    let mut plans = Vec::new();
+    let mut recent = Vec::new();
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if entry["isSidechain"] == true || entry["isMeta"] == true {
+            continue;
+        }
+        let who = match entry["type"].as_str() {
+            Some("user") => "USER",
+            Some("assistant") => "AGENT",
+            _ => continue,
+        };
+        let content = &entry["message"]["content"];
+        if let Some(said) = content.as_str() {
+            first.get_or_insert_with(|| cut(said, 4000));
+            recent.push(format!("{who}: {}", cut(said, 3000)));
+        }
+        for block in content.as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("text") => {
+                    let said = block["text"].as_str().unwrap_or_default();
+                    if who == "USER" {
+                        first.get_or_insert_with(|| cut(said, 4000));
+                    }
+                    recent.push(format!("{who}: {}", cut(said, 3000)));
+                }
+                Some("tool_use") => {
+                    let tool = block["name"].as_str().unwrap_or_default();
+                    let input = block["input"].to_string();
+                    if matches!(
+                        tool,
+                        "ExitPlanMode" | "TodoWrite" | "TaskCreate" | "TaskUpdate"
+                    ) {
+                        plans.push(format!("{tool}: {}", cut(&input, 6000)));
+                    }
+                    recent.push(format!("TOOL {tool}: {}", cut(&input, 300)));
+                }
+                Some("tool_result") => {
+                    let result = match &block["content"] {
+                        Value::String(text) => text.clone(),
+                        other => other.to_string(),
+                    };
+                    recent.push(format!("RESULT: {}", cut(&result, 300)));
+                }
+                _ => {}
+            }
+        }
+    }
+    format!(
+        "FIRST REQUEST\n{}\n\nPLANS AND TASK LISTS, OLDEST FIRST\n{}\n\nLATEST ACTIVITY\n{}",
+        first.unwrap_or_default(),
+        last(&plans, PLANS),
+        last(&recent, RECENT)
+    )
+}
+
+fn cut(text: &str, limit: usize) -> String {
+    let mut short: String = text.chars().take(limit).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
+}
+
+/// The newest items that fit in about `limit` bytes, oldest first.
+fn last(items: &[String], limit: usize) -> String {
+    let mut size = 0;
+    let fitting = items
+        .iter()
+        .rev()
+        .take_while(|item| {
+            size += item.len() + 1;
+            size <= limit
+        })
+        .count();
+    items[items.len() - fitting..].join("\n")
+}
+
 /// Context window size in tokens, from Anthropic's model overview (December 2026).
 /// `None` for models it doesn't cover.
 pub fn window(model: &str) -> Option<u64> {
@@ -191,6 +277,31 @@ mod tests {
         let text = r#"{"type":"assistant","message":{"usage":{}}}"#;
         assert_eq!(parse_tail(text), Some(Latest::default()));
         assert_eq!(parse_tail("nonsense \"usage\"\n{}"), None);
+    }
+
+    #[test]
+    fn an_excerpt_keeps_the_request_and_the_plan_however_long_the_log() {
+        let mut lines = vec![
+            r#"{"type":"user","isMeta":true,"message":{"content":"noise"}}"#.to_string(),
+            r#"{"type":"user","message":{"content":"Build a shed"}}"#.into(),
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite",
+                "input":{"todos":["roof"]}}]}}"#
+                .replace('\n', ""),
+        ];
+        for n in 0..5000 {
+            lines.push(format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"step {n}."}}]}}}}"#
+            ));
+        }
+        lines.push(r#"{"type":"user","isSidechain":true,"message":{"content":"aside"}}"#.into());
+        let text = excerpt(&lines.join("\n"));
+        for part in ["Build a shed", "roof", "step 4999."] {
+            assert!(text.contains(part), "{part}");
+        }
+        for part in ["noise", "aside", "step 1."] {
+            assert!(!text.contains(part), "{part}");
+        }
+        assert!(text.len() < 60_000);
     }
 
     #[test]

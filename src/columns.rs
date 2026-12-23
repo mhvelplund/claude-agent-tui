@@ -1,18 +1,24 @@
 //! What each table column shows.
 
+use std::cmp::Ordering;
+
 use ratatui::{
     layout::Constraint,
     style::{Color, Style},
     widgets::Cell,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     agents::{Session, Status},
     procs::Usage,
+    settings::Order,
     transcript,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Column {
     Status,
     Name,
@@ -98,6 +104,56 @@ impl Column {
             Column::Memory => usage.map(|u| format!("{} MB", u.mem / (1024 * 1024))),
         };
         Cell::from(text.unwrap_or_else(|| "-".into()))
+    }
+
+    /// `None` where the cell shows a dash.
+    pub fn sort_key(self, s: &Session, usage: Option<&Usage>, now: i64) -> Option<Key> {
+        let count = |n: Option<u32>| n.map(|n| Key::Number(n.into()));
+        match self {
+            Column::Status => Some(Key::Number(s.status as u8 as f64)),
+            Column::Name => Some(Key::Text(s.name.to_lowercase())),
+            Column::Summary => s
+                .summary
+                .as_ref()
+                .map(|text| Key::Text(text.to_lowercase())),
+            Column::Model => s.model.as_deref().map(|m| Key::Text(short_model(m))),
+            Column::Effort => s.effort.as_deref().map(|effort| {
+                let levels = ["low", "medium", "high", "xhigh", "max"];
+                let level = levels.iter().position(|l| *l == effort);
+                Key::Number(level.unwrap_or(levels.len()) as f64)
+            }),
+            // Without a known window, compare as if it were the usual size.
+            Column::Context => s
+                .context
+                .map(|n| Key::Number(n as f64 / window_of(s).unwrap_or(1_000_000) as f64)),
+            Column::Runtime => s.runtime(now).map(|ms| Key::Number(ms as f64)),
+            Column::Shells => count(s.shells),
+            Column::Tasks => count(s.tasks),
+            Column::Monitors => count(s.monitors),
+            Column::Cpu => usage.map(|u| Key::Number(u.cpu.into())),
+            Column::Memory => usage.map(|u| Key::Number(u.mem as f64)),
+        }
+    }
+}
+
+/// Keys of one column are always the same variant.
+#[derive(Clone, Debug, PartialEq, PartialOrd)]
+pub enum Key {
+    Number(f64),
+    Text(String),
+}
+
+/// Missing values go last whichever way the rest is sorted.
+pub fn compare(a: &Option<Key>, b: &Option<Key>, order: Order) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let ascending = a.partial_cmp(b).unwrap_or(Ordering::Equal);
+            match order {
+                Order::Ascending => ascending,
+                Order::Descending => ascending.reverse(),
+            }
+        }
+        (a, b) => a.is_none().cmp(&b.is_none()),
     }
 }
 
