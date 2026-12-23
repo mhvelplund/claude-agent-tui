@@ -93,3 +93,7 @@ I'll build it inline, with no subagents.
 - The mouse is ignored while a popup is open.
 - `r` renames: Enter sets the name, Shift+Enter lets the session pick (your decision). An empty box does the same, for terminals that can't report Shift+Enter (my call).
 - The 5-hour quota, bottom right, comes from `claude -p "/usage"`. A first version read a file written by your own status line script, which other people don't have.
+
+## Revision: handoff draft and model choice
+- The handoff copy writes in the temp folder and the dashboard moves the file. A background session may not edit a repository's shared checkout, and turning that guard off would let the copy edit the whole checkout.
+- New agents take a model from a dropdown, `sonnet` unless changed.

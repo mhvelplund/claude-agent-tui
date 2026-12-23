@@ -40,15 +40,18 @@ opened. One that ends while the dashboard is open stays listed as stopped, and o
 
 ## New agent
 
-`n` asks for a folder, then a prompt and a mode: `plan` (the default) or `auto`. `Enter` adds a line to the prompt, `Tab`
-moves on to the mode and `[ Start ]`. The model and effort are your Claude Code defaults. Claude refuses folders you
+`n` asks for a folder, then a prompt, a model (`fable`, `opus`, `sonnet` by default, or `haiku`) and a mode: `plan` (the
+default) or `auto`. `Enter` adds a line to the prompt, `Tab` moves on to the model, the mode and `[ Start ]`. The effort
+is your Claude Code default. Claude refuses folders you
 haven't trusted yet; run `claude` there once first.
 
 ## Handoff
 
 `h` asks where to save the document, then stops the session for good. A temporary copy of the session, with the whole
 conversation and the same model, writes what another agent needs to continue, and is then removed. The copy edits files
-without asking (`acceptEdits`), is told to touch only the document, and shows as an extra row while it works.
+without asking (`acceptEdits`), is told to touch only the document, and shows as an extra row while it works. It writes
+in the system temp folder, since a background session may not edit a repository's checkout; the dashboard then moves the
+document to the path you chose.
 
 - If the copy asks something or fails, it is left in the list for you to open.
 - If you quit the dashboard before it is done, the copy finishes the document but stays in the list.
