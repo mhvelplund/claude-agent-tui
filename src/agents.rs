@@ -13,8 +13,8 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 
 use crate::transcript::{Latest, Transcripts};
 
-/// Marks the dashboard's own short-lived peeks, which are not worth a row.
-pub const PEEK_NAME: &str = "claude-agent-tui-peek";
+/// Marks the dashboard's own short-lived `claude -p` runs, which are not worth a row.
+pub const HELPER_NAME: &str = "claude-agent-tui-helper";
 
 /// Declared in sort order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -145,7 +145,7 @@ pub fn build(
         .collect();
     Ok(raw
         .into_iter()
-        .filter(|agent| agent.name.as_deref() != Some(PEEK_NAME))
+        .filter(|agent| agent.name.as_deref() != Some(HELPER_NAME))
         // Renaming a stopped background session briefly runs it a second time.
         .filter(|agent| agent.id.is_some() || !background.contains(&agent.session_id))
         .map(|agent| {
@@ -428,8 +428,8 @@ mod tests {
     }
 
     #[test]
-    fn peeks_are_not_listed() {
-        let peek = format!(r#"[{{"kind":"interactive","sessionId":"s","name":"{PEEK_NAME}"}}]"#);
+    fn the_dashboards_own_runs_are_not_listed() {
+        let peek = format!(r#"[{{"kind":"interactive","sessionId":"s","name":"{HELPER_NAME}"}}]"#);
         assert!(build(&peek, |_| None).unwrap().is_empty());
     }
 

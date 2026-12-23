@@ -92,4 +92,4 @@ I'll build it inline, with no subagents.
 - Hidden columns are saved rather than visible ones, so new columns start out visible.
 - The mouse is ignored while a popup is open.
 - `r` renames: Enter sets the name, Shift+Enter lets the session pick (your decision). An empty box does the same, for terminals that can't report Shift+Enter (my call).
-- The 5-hour quota is read from the file your status line script already writes, and shown bottom right.
+- The 5-hour quota, bottom right, comes from `claude -p "/usage"`. A first version read a file written by your own status line script, which other people don't have.

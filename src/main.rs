@@ -52,7 +52,6 @@ struct Snapshot {
     /// `Err` keeps the last good list on screen.
     sessions: Result<Vec<Session>, String>,
     usage: HashMap<u32, Usage>,
-    quota: Option<Quota>,
 }
 
 fn main() -> Result<()> {
@@ -95,12 +94,7 @@ fn refresh() -> Result<Receiver<Snapshot>> {
                 .filter_map(|s| s.pid)
                 .filter_map(|pid| Some((pid, procs::tree_usage(&procs, pid)?)))
                 .collect();
-            let snapshot = Snapshot {
-                sessions,
-                usage,
-                quota: Quota::read(),
-            };
-            if sender.send(snapshot).is_err() {
+            if sender.send(Snapshot { sessions, usage }).is_err() {
                 break;
             }
             thread::sleep(REFRESH);
@@ -118,6 +112,7 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
     let mut app = App::default();
     app.settings = Settings::load();
     let mut work = Work::new();
+    work.watch_quota();
     let mut input = Input::default();
     app.message = Some("Loading…".into());
     // A refresh error is cleared by the next good one; other messages by input.
@@ -127,7 +122,6 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
         let mut refreshed = false;
         for snapshot in snapshots.try_iter() {
             app.usage = snapshot.usage;
-            app.quota = snapshot.quota;
             match snapshot.sessions {
                 Ok(sessions) => {
                     app.set_sessions(sessions);
@@ -236,6 +230,7 @@ enum Report {
     Peeked(String, Result<String, String>),
     /// The old name, and what the session said.
     Renamed(String, Result<String, String>),
+    Quota(Quota),
 }
 
 /// Commands too slow to wait for. Each runs on its own thread and reports back.
@@ -268,6 +263,13 @@ impl Work {
         thread::spawn(move || {
             // No one is listening once the dashboard has quit.
             let _ = sender.send(job());
+        });
+    }
+
+    fn watch_quota(&self) {
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            quota::watch(now, |quota| sender.send(Report::Quota(quota)).is_ok());
         });
     }
 
@@ -406,6 +408,7 @@ impl Work {
                         Err(error) => format!("Could not rename {old}: {error}"),
                     });
                 }
+                Report::Quota(quota) => app.quota = Some(quota),
                 Report::Peeked(name, result) => {
                     self.peeking = None;
                     match result {

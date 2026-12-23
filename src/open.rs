@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    agents::{PEEK_NAME, Session},
+    agents::{HELPER_NAME, Session},
     handoff,
 };
 
@@ -102,7 +102,7 @@ pub fn peek() -> Vec<String> {
         "--model",
         "haiku",
         "--name",
-        PEEK_NAME,
+        HELPER_NAME,
         "--no-session-persistence",
         "--safe-mode",
         "--tools",

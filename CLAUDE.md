@@ -30,9 +30,10 @@ Decisions are kept in pure functions so they can be tested without a terminal or
 - Transcripts (`~/.claude/projects/*/<session>.jsonl`) are undocumented too, and reach many megabytes: the refresh reads only the tail, and only after a change. `transcript::window` lists context window sizes by model; extend it for new generations.
 - `claude --bg --resume <id>` with any option starts a copy under a new id; without options it continues the session with its saved ones. Handoff relies on the copy, since a plan-mode session would stop at a permission prompt.
 - No command renames a session. `claude -p --resume <session> "/rename x"` works only on a stopped one, so `rename.rs` types `/rename` into a running one over a hidden `claude attach`. It must see an empty prompt first: Enter would otherwise send the user's draft or answer a permission question. It reads the screen, so check it after Claude Code UI changes. A second attach disconnects the first.
+- The quota comes from `claude -p "/usage"`, which makes no model request. The service behind it is rate limited, so don't ask more often than `quota::EVERY`.
 - Testing from Git Bash: a `/rename` argument is rewritten to a file path unless `MSYS_NO_PATHCONV=1` is set.
 - `claude rm` can delete the session's worktree. Never run it on a handoff copy that shares one.
-- `claude -p` runs are listed as interactive sessions while they run. Peeks are named `agents::PEEK_NAME` so `build` can drop them.
+- `claude -p` runs are listed as interactive sessions while they run. Peeks and quota checks are named `agents::HELPER_NAME` so `build` can drop them.
 - AltGr arrives as Ctrl+Alt on Windows, and a paste as separate key presses: use `form::typed` for text, and keep handling all waiting input before a redraw.
 - Interactive sessions have no job file, and the CLI lists them only while they run. That is why `Tracker` remembers them for the life of the dashboard.
 - `Status` variant order is the default row sort order.

@@ -97,10 +97,9 @@ are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPD
   not on the list it is the number of tokens. This format is undocumented too.
 - `RUNTIME`: time since the session was created, including time spent waiting. It stops when the session is done, stopped
   or failed.
-- The bottom right corner shows how much of your 5-hour usage limit is spent and when it resets. Claude Code gives this
-  only to its status line, so it appears only if your status line script saves it to `~/.claude/cache/rate-limit-5h.json`
-  as `{"usedPercentage": 26, "resetsAt": <milliseconds since 1970>}`. It is as fresh as the last status line update, and
-  hidden once the reset time has passed.
+- The bottom right corner shows how much of your 5-hour usage limit is spent and when it resets, from `claude -p "/usage"`.
+  Asking uses none of your quota. It is checked every 5 minutes, so it can lag a little, and it only shows with a Claude
+  subscription.
 - Summary and counts: `jobs/<id>/state.json` under `~/.claude` (or `CLAUDE_CONFIG_DIR`). This format is undocumented, so
   a Claude Code update could blank these columns.
 - CPU (percent of the whole machine) and memory: the session's process and its descendants.

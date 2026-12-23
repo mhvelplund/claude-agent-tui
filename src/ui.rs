@@ -317,6 +317,7 @@ mod tests {
     use crate::{
         agents::{Status, build},
         columns::Column,
+        quota,
         settings::Order,
     };
 
@@ -776,8 +777,7 @@ mod tests {
     #[test]
     fn quota_sits_in_the_bottom_right_corner() {
         let mut app = alpha();
-        let json = r#"{"usedPercentage":81,"resetsAt":72000000}"#;
-        app.quota = Some(serde_json::from_str(json).unwrap());
+        app.quota = Some(quota::sample(81, 72_000_000));
         let buffer = render(&mut app);
         let (y, line) = line_of(&buffer, "81%");
         assert_eq!(y, buffer.area.height - 1);
