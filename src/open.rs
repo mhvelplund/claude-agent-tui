@@ -52,6 +52,7 @@ pub fn manage(session: &Session, verb: &str) -> Plan {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Launch {
     pub folder: PathBuf,
+    pub model: &'static str,
     pub mode: &'static str,
     pub prompt: String,
 }
@@ -59,7 +60,15 @@ pub struct Launch {
 impl Launch {
     pub fn args(&self) -> Vec<String> {
         // `--` keeps a prompt that starts with a dash from being read as an option.
-        strings(["--bg", "--permission-mode", self.mode, "--", &self.prompt])
+        strings([
+            "--bg",
+            "--model",
+            self.model,
+            "--permission-mode",
+            self.mode,
+            "--",
+            &self.prompt,
+        ])
     }
 }
 
@@ -229,10 +238,19 @@ mod tests {
     fn a_prompt_cannot_pass_for_an_option() {
         let launch = Launch {
             folder: "/p".into(),
+            model: "sonnet",
             mode: "plan",
             prompt: "--help me".into(),
         };
-        let expected = ["--bg", "--permission-mode", "plan", "--", "--help me"];
+        let expected = [
+            "--bg",
+            "--model",
+            "sonnet",
+            "--permission-mode",
+            "plan",
+            "--",
+            "--help me",
+        ];
         assert_eq!(launch.args(), expected);
     }
 

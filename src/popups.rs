@@ -374,16 +374,20 @@ impl SettingsPage {
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
     Prompt,
+    Model,
     Mode,
     Start,
 }
 
+/// Aliases for the latest model of each kind.
+const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 const MODES: [&str; 2] = ["plan", "auto"];
 
-/// The first prompt and permission mode of a new agent.
+/// The first prompt, model and permission mode of a new agent.
 pub struct NewAgent {
     folder: PathBuf,
     prompt: TextBox,
+    model: Dropdown,
     mode: Dropdown,
     focus: Focus,
     note: Option<&'static str>,
@@ -394,6 +398,7 @@ impl NewAgent {
         Self {
             folder,
             prompt: TextBox::multiline(),
+            model: Dropdown::new(MODELS.into(), 2),
             mode: Dropdown::new(MODES.into(), 0),
             focus: Focus::Prompt,
             note: None,
@@ -404,6 +409,7 @@ impl NewAgent {
         self.note = None;
         let used = match self.focus {
             Focus::Prompt => self.prompt.on_key(key),
+            Focus::Model => self.model.on_key(key),
             Focus::Mode => self.mode.on_key(key),
             Focus::Start => false,
         };
@@ -415,7 +421,8 @@ impl NewAgent {
             KeyCode::Esc => return Reply::Close,
             KeyCode::Tab | KeyCode::Down => {
                 self.focus = match self.focus {
-                    Focus::Prompt => Focus::Mode,
+                    Focus::Prompt => Focus::Model,
+                    Focus::Model => Focus::Mode,
                     Focus::Mode => Focus::Start,
                     Focus::Start if key.code == KeyCode::Tab => Focus::Prompt,
                     Focus::Start => Focus::Start,
@@ -424,7 +431,8 @@ impl NewAgent {
             KeyCode::BackTab | KeyCode::Up => {
                 self.focus = match self.focus {
                     Focus::Prompt => Focus::Start,
-                    Focus::Mode => Focus::Prompt,
+                    Focus::Model => Focus::Prompt,
+                    Focus::Mode => Focus::Model,
                     Focus::Start => Focus::Mode,
                 }
             }
@@ -436,6 +444,7 @@ impl NewAgent {
                 } else {
                     return Reply::Finish(Action::Launch(Launch {
                         folder: self.folder.clone(),
+                        model: MODELS[self.model.selected],
                         mode: MODES[self.mode.selected],
                         prompt,
                     }));
@@ -447,11 +456,12 @@ impl NewAgent {
     }
 
     fn draw(&mut self, frame: &mut Frame) {
-        let area = open_box(frame, " New agent ", 84, 18);
-        let [folder, label, prompt, _, mode, start, foot] = Layout::vertical([
+        let area = open_box(frame, " New agent ", 84, 19);
+        let [folder, label, prompt, _, model, mode, start, foot] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -465,10 +475,14 @@ impl NewAgent {
         let bars = vec![Line::from("│").dim(); bar.height.into()];
         frame.render_widget(Paragraph::new(bars), bar);
         self.prompt.draw(frame, text, self.focus == Focus::Prompt);
-        let [name, field] =
-            Layout::horizontal([Constraint::Length(6), Constraint::Min(1)]).areas(mode);
-        frame.render_widget("Mode:", name);
-        self.mode.draw(frame, field, self.focus == Focus::Mode);
+        let [model, mode] = [("Model:", model), ("Mode:", mode)].map(|(label, line)| {
+            let [name, field] =
+                Layout::horizontal([Constraint::Length(6), Constraint::Min(1)]).areas(line);
+            frame.render_widget(label, name);
+            field
+        });
+        self.model.draw(frame, model, self.focus == Focus::Model);
+        self.mode.draw(frame, mode, self.focus == Focus::Mode);
         let style = if self.focus == Focus::Start {
             FOCUSED
         } else {
@@ -480,7 +494,8 @@ impl NewAgent {
             None => Line::from("tab next field · enter new line or press · esc cancel").dim(),
         };
         frame.render_widget(hint, foot);
-        self.mode.draw_list(frame, field);
+        self.model.draw_list(frame, model);
+        self.mode.draw_list(frame, mode);
     }
 }
 

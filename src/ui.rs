@@ -679,12 +679,12 @@ mod tests {
     }
 
     #[test]
-    fn new_agent_defaults_to_plan_and_needs_a_prompt() {
+    fn new_agent_defaults_to_sonnet_in_plan_mode_and_needs_a_prompt() {
         let mut app = alpha();
         let folder = PathBuf::from(&app.sessions[0].cwd);
         press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
         assert!(app.takes_tabs());
-        let start = [KeyCode::Tab, KeyCode::Tab, KeyCode::Enter];
+        let start = [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Enter];
         assert_eq!(press(&mut app, &start), Action::None);
         line_of(&render(&mut app), "Type a prompt first.");
         type_in(&mut app, "quit?");
@@ -694,6 +694,7 @@ mod tests {
             press(&mut app, &start),
             Action::Launch(Launch {
                 folder,
+                model: "sonnet",
                 mode: "plan",
                 prompt: "quit?\ntwo".into(),
             })
@@ -706,11 +707,31 @@ mod tests {
         let mut app = alpha();
         press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
         type_in(&mut app, "go");
-        let pick_auto = [KeyCode::Tab, KeyCode::Enter, KeyCode::Down, KeyCode::Enter];
+        let pick_auto = [
+            KeyCode::Tab,
+            KeyCode::Tab,
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Enter,
+        ];
         press(&mut app, &pick_auto);
         assert!(matches!(
             press(&mut app, &[KeyCode::Tab, KeyCode::Enter]),
             Action::Launch(Launch { mode: "auto", .. })
+        ));
+    }
+
+    #[test]
+    fn new_agent_can_use_another_model() {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
+        type_in(&mut app, "go");
+        line_of(&render(&mut app), "Model: sonnet");
+        let pick_opus = [KeyCode::Tab, KeyCode::Enter, KeyCode::Up, KeyCode::Enter];
+        press(&mut app, &pick_opus);
+        assert!(matches!(
+            press(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]),
+            Action::Launch(Launch { model: "opus", .. })
         ));
     }
 
