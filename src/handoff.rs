@@ -3,10 +3,14 @@
 //! The session is stopped for good. A copy of it, which has the whole conversation,
 //! writes the document: resuming the session itself would keep its permission mode, and
 //! in plan mode it would wait for approval instead of writing.
+//!
+//! The copy writes a draft in the temp folder, which is then moved to the chosen path.
+//! It is a background session, and those may not edit a repository's shared checkout.
 
 use std::{
-    fs,
+    env, fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
     time::SystemTime,
 };
 
@@ -18,7 +22,10 @@ const PATIENCE: u32 = 5;
 pub struct Handoff {
     /// The original session's name.
     pub name: String,
+    /// Where the user wants the document.
     pub path: PathBuf,
+    /// Where the copy writes it.
+    pub draft: PathBuf,
     requested: SystemTime,
     /// Job id of the copy, once started.
     pub copy: Option<String>,
@@ -40,6 +47,7 @@ impl Handoff {
         Self {
             name: session.name.clone(),
             path,
+            draft: draft_path(),
             requested: SystemTime::now(),
             copy: None,
             seen: false,
@@ -49,9 +57,18 @@ impl Handoff {
 
     /// Whether the document was written since it was asked for.
     pub fn written(&self) -> bool {
-        fs::metadata(&self.path).is_ok_and(|meta| {
+        fs::metadata(&self.draft).is_ok_and(|meta| {
             meta.len() > 0 && meta.modified().is_ok_and(|at| at >= self.requested)
         })
+    }
+
+    /// Moves the draft to the chosen path. The draft stays if that fails.
+    pub fn deliver(&self) -> io::Result<()> {
+        // Not a rename: the two can be on different drives.
+        fs::copy(&self.draft, &self.path)?;
+        // The temp folder is cleared out sooner or later anyway.
+        let _ = fs::remove_file(&self.draft);
+        Ok(())
     }
 
     /// Call once per refresh.
@@ -89,6 +106,26 @@ impl Handoff {
             Next::Wait
         }
     }
+}
+
+fn temp_dir() -> PathBuf {
+    let dir = env::temp_dir();
+    // Permission rules need the real path; macOS reaches its temp folder by a link.
+    if cfg!(unix) {
+        fs::canonicalize(&dir).unwrap_or(dir)
+    } else {
+        dir
+    }
+}
+
+fn draft_path() -> PathBuf {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let name = format!("claude-agent-tui-handoff-{}-{count}.md", std::process::id());
+    let path = temp_dir().join(name);
+    // Left by an earlier dashboard that had the same process id.
+    let _ = fs::remove_file(&path);
+    path
 }
 
 pub fn prompt(path: &Path) -> String {
@@ -198,11 +235,34 @@ mod tests {
     }
 
     #[test]
+    fn the_copy_writes_outside_the_session_folder() {
+        let session = copy(r#""name":"n","cwd":"/repo""#).remove(0);
+        let first = Handoff::new(&session, "/repo/HANDOFF.md".into());
+        let second = Handoff::new(&session, "/repo/HANDOFF.md".into());
+        assert!(first.draft.starts_with(temp_dir()), "{:?}", first.draft);
+        assert_ne!(first.draft, second.draft);
+    }
+
+    #[test]
+    fn delivering_moves_the_draft_to_the_chosen_path() {
+        let chosen = temp_dir().join(format!("cat-chosen-{}", std::process::id()));
+        fs::write(&chosen, "old").unwrap();
+        let handoff = Handoff::new(&copy(r#""name":"n""#)[0], chosen.clone());
+        assert!(handoff.deliver().is_err(), "no draft yet");
+        assert_eq!(fs::read_to_string(&chosen).unwrap(), "old");
+        fs::write(&handoff.draft, "new").unwrap();
+        handoff.deliver().unwrap();
+        assert_eq!(fs::read_to_string(&chosen).unwrap(), "new");
+        assert!(!handoff.draft.exists());
+        fs::remove_file(chosen).unwrap();
+    }
+
+    #[test]
     fn only_a_new_document_counts() {
         let path = std::env::temp_dir().join(format!("cat-handoff-{}", std::process::id()));
         fs::write(&path, "old").unwrap();
         let mut handoff = started();
-        handoff.path = path.clone();
+        handoff.draft = path.clone();
         handoff.requested = SystemTime::now() + std::time::Duration::from_secs(60);
         assert!(!handoff.written());
         handoff.requested = SystemTime::UNIX_EPOCH;

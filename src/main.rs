@@ -325,7 +325,9 @@ impl Work {
     }
 
     fn hand_off(&mut self, session: Session, path: PathBuf) {
-        self.handoffs.push(Handoff::new(&session, path.clone()));
+        let handoff = Handoff::new(&session, path.clone());
+        let draft = handoff.draft.clone();
+        self.handoffs.push(handoff);
         self.start(move || {
             let copy = || {
                 if session.pid.is_some()
@@ -333,7 +335,7 @@ impl Work {
                 {
                     open::capture(&args, None, "")?;
                 }
-                let args = open::copy_for_handoff(&session, &path);
+                let args = open::copy_for_handoff(&session, &draft);
                 let said = open::capture(&args, Some(Path::new(&session.cwd)), "")?;
                 open::started_id(&said)
                     .map(String::from)
@@ -351,7 +353,12 @@ impl Work {
             match handoff.step(&app.sessions, written) {
                 Next::Wait => self.handoffs.push(handoff),
                 Next::GiveUp(why) => {
-                    app.message = Some(format!("Handoff of {} stopped: {why}.", handoff.name));
+                    let mut message = format!("Handoff of {} stopped: {why}.", handoff.name);
+                    if written {
+                        let draft = handoff.draft.display();
+                        message.push_str(&format!(" What it wrote is in {draft}."));
+                    }
+                    app.message = Some(message);
                 }
                 Next::Finish => self.finish(handoff, &app.sessions),
             }
@@ -363,6 +370,7 @@ impl Work {
         self.finishing += 1;
         let copy = sessions.iter().find(|s| s.id == handoff.copy).cloned();
         self.start(move || {
+            let delivered = handoff.deliver();
             let mut problem = String::new();
             if let Some(copy) = copy {
                 let mut verbs = Vec::new();
@@ -382,7 +390,14 @@ impl Work {
                 }
             }
             let path = handoff.path.display();
-            Report::HandedOff(format!("Handoff written to {path}.{problem}"))
+            let outcome = match delivered {
+                Ok(()) => format!("Handoff written to {path}."),
+                Err(error) => {
+                    let draft = handoff.draft.display();
+                    format!("Could not save the handoff to {path}: {error}. It is in {draft}.")
+                }
+            };
+            Report::HandedOff(format!("{outcome}{problem}"))
         });
     }
 

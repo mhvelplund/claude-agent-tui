@@ -32,6 +32,7 @@ Decisions are kept in pure functions so they can be tested without a terminal or
 - No command renames a session. `claude -p --resume <session> "/rename x"` works only on a stopped one, so `rename.rs` types `/rename` into a running one over a hidden `claude attach`. It must see an empty prompt first: Enter would otherwise send the user's draft or answer a permission question. It reads the screen, so check it after Claude Code UI changes. A second attach disconnects the first.
 - The quota comes from `claude -p "/usage"`, which makes no model request. The service behind it is rate limited, so `quota::due` spaces the checks and holds back after a failure.
 - Testing from Git Bash: a `/rename` argument is rewritten to a file path unless `MSYS_NO_PATHCONV=1` is set.
+- A background session may not edit a repository's shared checkout (`worktree.bgIsolation`), whatever its permission rules allow. The handoff copy therefore writes a draft in the temp folder, and the dashboard moves it.
 - `claude rm` can delete the session's worktree. Never run it on a handoff copy that shares one.
 - `claude -p` runs are listed as interactive sessions while they run. Peeks and quota checks are named `agents::HELPER_NAME` so `build` can drop them.
 - AltGr arrives as Ctrl+Alt on Windows, and a paste as separate key presses: use `form::typed` for text, and keep handling all waiting input before a redraw.
