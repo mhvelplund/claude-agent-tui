@@ -5,21 +5,20 @@ use std::collections::HashMap;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Modifier, Style, Stylize},
+    style::{Modifier, Style, Stylize},
     text::Line,
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap},
 };
 
-use crate::{
-    agents::{Session, Status},
-    procs::Usage,
-};
+use crate::{agents::Session, columns::Column, procs::Usage};
 
 #[derive(Default)]
 pub struct App {
     pub sessions: Vec<Session>,
     pub usage: HashMap<u32, Usage>,
     pub message: Option<String>,
+    /// Milliseconds since the epoch, for running times.
+    pub now: i64,
     table: TableState,
     /// Where the rows were last drawn, for mouse hit-testing.
     rows: Rect,
@@ -73,36 +72,14 @@ impl App {
             ..table_area
         };
 
-        let header = Row::new([
-            "STATUS", "NAME", "SUMMARY", "SHELLS", "TASKS", "MON", "CPU", "MEM",
-        ])
-        .style(Style::new().add_modifier(Modifier::BOLD));
+        let columns = Column::ALL;
+        let header =
+            Row::new(columns.map(Column::title)).style(Style::new().add_modifier(Modifier::BOLD));
         let rows = self.sessions.iter().map(|s| {
             let usage = s.pid.and_then(|pid| self.usage.get(&pid));
-            let (label, color) = appearance(s.status);
-            Row::new([
-                Cell::from(label).style(Style::new().fg(color)),
-                Cell::from(s.name.as_str()),
-                Cell::from(s.summary.as_deref().unwrap_or("-")),
-                Cell::from(or_dash(s.shells)),
-                Cell::from(or_dash(s.tasks)),
-                Cell::from(or_dash(s.monitors)),
-                Cell::from(or_dash(usage.map(|u| format!("{:.1}%", u.cpu)))),
-                Cell::from(or_dash(
-                    usage.map(|u| format!("{} MB", u.mem / (1024 * 1024))),
-                )),
-            ])
+            Row::new(columns.map(|column| column.cell(s, usage, self.now)))
         });
-        let widths = [
-            Constraint::Length(8),
-            Constraint::Fill(1),
-            Constraint::Fill(2),
-            Constraint::Length(6),
-            Constraint::Length(5),
-            Constraint::Length(3),
-            Constraint::Length(6),
-            Constraint::Length(8),
-        ];
+        let widths = columns.map(Column::width);
         let table = Table::new(rows, widths)
             .header(header)
             .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
@@ -138,27 +115,12 @@ impl App {
     }
 }
 
-fn appearance(status: Status) -> (&'static str, Color) {
-    match status {
-        Status::Waiting => ("waiting", Color::Yellow),
-        Status::Working => ("working", Color::Cyan),
-        Status::Idle => ("idle", Color::White),
-        Status::Failed => ("failed", Color::Red),
-        Status::Done => ("done", Color::Green),
-        Status::Stopped => ("stopped", Color::DarkGray),
-    }
-}
-
-fn or_dash<T: ToString>(value: Option<T>) -> String {
-    value.map_or_else(|| "-".into(), |v| v.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 
     use super::*;
-    use crate::agents::build;
+    use crate::agents::{Status, build};
 
     fn sessions(specs: &[(&str, &str)]) -> Vec<Session> {
         let agents: Vec<String> = specs
@@ -206,6 +168,11 @@ mod tests {
         list[0].shells = Some(4);
         list[0].tasks = Some(2);
         list[0].monitors = Some(1);
+        list[0].model = Some("claude-opus-5-6".into());
+        list[0].effort = Some("xhigh".into());
+        list[0].context = Some(331_000);
+        list[0].started = Some(1000);
+        list[0].ended = Some(253_000);
         app.set_sessions(list);
         app.usage.insert(
             7,
@@ -215,9 +182,31 @@ mod tests {
             },
         );
         let (_, row) = line_of(&render(&mut app), "alpha");
-        for part in ["done", "All green", " 4 ", " 2 ", " 1 ", "12.3%", "300 MB"] {
+        for part in [
+            "done",
+            "All green",
+            " 4 ",
+            " 2 ",
+            " 1 ",
+            "12.3%",
+            "300 MB",
+            "opus-5-6",
+            "xhigh",
+            "33%",
+            "4m 12s",
+        ] {
             assert!(row.contains(part), "{part:?} missing from {row:?}");
         }
+    }
+
+    #[test]
+    fn context_of_an_unknown_model_is_shown_in_tokens() {
+        let mut app = App::default();
+        let mut list = sessions(&[("alpha", "done")]);
+        list[0].model = Some("qwen3".into());
+        list[0].context = Some(331_000);
+        app.set_sessions(list);
+        line_of(&render(&mut app), "331k");
     }
 
     #[test]
@@ -227,7 +216,7 @@ mod tests {
         let (_, row) = line_of(&render(&mut app), "alpha");
         assert_eq!(
             row.split_whitespace().filter(|w| *w == "-").count(),
-            6,
+            10,
             "{row:?}"
         );
     }

@@ -8,7 +8,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use jiff::Timestamp;
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+
+use crate::transcript::{Latest, Transcripts};
+
+/// Marks the dashboard's own short-lived peeks, which are not worth a row.
+pub const PEEK_NAME: &str = "claude-agent-tui-peek";
 
 /// Declared in display order: rows are sorted by this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,6 +42,32 @@ pub struct Session {
     pub shells: Option<u32>,
     pub tasks: Option<u32>,
     pub monitors: Option<u32>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Tokens in the context window.
+    pub context: Option<u64>,
+    /// Milliseconds since the epoch, like `ended`.
+    pub started: Option<i64>,
+    /// When a finished session last changed.
+    pub ended: Option<i64>,
+}
+
+impl Session {
+    pub fn finished(&self) -> bool {
+        matches!(self.status, Status::Done | Status::Stopped | Status::Failed)
+    }
+
+    /// Milliseconds from start to end, or to `now` if it hasn't finished.
+    pub fn runtime(&self, now: i64) -> Option<i64> {
+        let end = if self.finished() { self.ended? } else { now };
+        Some((end - self.started?).max(0))
+    }
+
+    fn apply(&mut self, latest: Latest) {
+        self.model = latest.model.or(self.model.take());
+        self.effort = latest.effort.or(self.effort.take());
+        self.context = latest.context;
+    }
 }
 
 #[derive(Deserialize)]
@@ -52,6 +84,8 @@ struct RawAgent {
     state: Option<String>,
     waiting_for: Option<String>,
     pid: Option<u32>,
+    #[serde(default, deserialize_with = "lenient")]
+    started_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +95,27 @@ struct JobState {
     in_flight: InFlight,
     #[serde(default)]
     fan: Vec<FanItem>,
+    #[serde(default, rename = "createdAt", deserialize_with = "lenient")]
+    created_at: Option<Timestamp>,
+    #[serde(default, rename = "updatedAt", deserialize_with = "lenient")]
+    updated_at: Option<Timestamp>,
+    #[serde(default, rename = "respawnFlags", deserialize_with = "lenient")]
+    respawn_flags: Option<Vec<String>>,
+}
+
+impl JobState {
+    /// The value after `flag` among the options the session was started with.
+    fn flag(&self, flag: &str) -> Option<String> {
+        let flags = self.respawn_flags.as_ref()?;
+        let at = flags.iter().position(|f| f == flag)?;
+        flags.get(at + 1).cloned()
+    }
+}
+
+/// Reads a value of an unexpected type as missing, so it can't spoil the rest.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Default, Deserialize)]
@@ -85,6 +140,7 @@ pub fn build(
         serde_json::from_str(agents_json).context("unexpected `claude agents` output")?;
     Ok(raw
         .into_iter()
+        .filter(|agent| agent.name.as_deref() != Some(PEEK_NAME))
         .map(|agent| {
             let job = agent
                 .id
@@ -110,7 +166,16 @@ fn session(agent: RawAgent, job: Option<JobState>) -> Session {
     let name = agent
         .name
         .unwrap_or_else(|| agent.session_id.chars().take(8).collect());
+    let millis = |at: fn(&JobState) -> Option<Timestamp>| {
+        job.as_ref().and_then(at).map(Timestamp::as_millisecond)
+    };
     Session {
+        // The CLI's start time moves when a session is resumed.
+        started: millis(|job| job.created_at).or(agent.started_at),
+        ended: millis(|job| job.updated_at),
+        model: job.as_ref().and_then(|job| job.flag("--model")),
+        effort: job.as_ref().and_then(|job| job.flag("--effort")),
+        context: None,
         session_id: agent.session_id,
         id: agent.id,
         name,
@@ -158,8 +223,8 @@ fn status_of(status: Option<&str>, state: Option<&str>) -> Status {
     }
 }
 
-/// Asks the CLI for the current list and reads each job's state file.
-pub fn fetch() -> Result<Vec<Session>> {
+/// Asks the CLI for the current list and reads each session's files.
+pub fn fetch(transcripts: &mut Transcripts) -> Result<Vec<Session>> {
     let output = Command::new("claude")
         .args(["agents", "--json", "--all"])
         .stdin(Stdio::null())
@@ -172,12 +237,18 @@ pub fn fetch() -> Result<Vec<Session>> {
         );
     }
     let jobs = config_dir().map(|dir| dir.join("jobs"));
-    build(&String::from_utf8_lossy(&output.stdout), |id| {
+    let mut sessions = build(&String::from_utf8_lossy(&output.stdout), |id| {
         fs::read_to_string(jobs.as_ref()?.join(id).join("state.json")).ok()
-    })
+    })?;
+    for session in &mut sessions {
+        if let Some(latest) = transcripts.latest(&session.session_id) {
+            session.apply(latest);
+        }
+    }
+    Ok(sessions)
 }
 
-fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = env::var_os("CLAUDE_CONFIG_DIR") {
         return Some(dir.into());
     }
@@ -192,22 +263,20 @@ pub struct Tracker {
 
 impl Tracker {
     /// Adds ended interactive sessions back as stopped, and sorts.
-    pub fn update(&mut self, mut current: Vec<Session>) -> Vec<Session> {
+    pub fn update(&mut self, mut current: Vec<Session>, now: i64) -> Vec<Session> {
         for s in current.iter().filter(|s| s.interactive) {
             self.interactive.insert(s.session_id.clone(), s.clone());
         }
-        let ended: Vec<Session> = self
-            .interactive
-            .values()
-            .filter(|old| current.iter().all(|s| s.session_id != old.session_id))
-            .map(|old| Session {
-                pid: None,
-                status: Status::Stopped,
-                waiting_for: None,
-                ..old.clone()
-            })
-            .collect();
-        current.extend(ended);
+        for old in self.interactive.values_mut() {
+            if current.iter().any(|s| s.session_id == old.session_id) {
+                continue;
+            }
+            old.pid = None;
+            old.status = Status::Stopped;
+            old.waiting_for = None;
+            old.ended.get_or_insert(now);
+            current.push(old.clone());
+        }
         current.sort_by(|a, b| {
             (a.status, &a.name, &a.session_id).cmp(&(b.status, &b.name, &b.session_id))
         });
@@ -313,6 +382,54 @@ mod tests {
     }
 
     #[test]
+    fn job_file_supplies_times_and_starting_options() {
+        let job = r#"{"createdAt":"1970-01-01T00:00:01Z","updatedAt":"1970-01-01T00:00:05.5Z",
+            "respawnFlags":["--permission-mode","plan","--model","opus"]}"#;
+        let with = |job: &str, agent: &str| {
+            build(&format!("[{agent}]"), |_| Some(job.into()))
+                .unwrap()
+                .remove(0)
+        };
+        let working = with(job, BACKGROUND);
+        assert_eq!(working.model.as_deref(), Some("opus"));
+        assert_eq!(working.effort, None);
+        assert_eq!(working.runtime(9000), Some(8000));
+        let done = BACKGROUND
+            .replace("busy", "idle")
+            .replace("working", "done");
+        assert_eq!(with(job, &done).runtime(9000), Some(4500));
+
+        let odd = r#"{"detail":"Fine","createdAt":7,"updatedAt":"soon","respawnFlags":"x"}"#;
+        let s = with(odd, &done.replace("{", r#"{"startedAt":2000,"#));
+        assert_eq!(s.summary.as_deref(), Some("Fine"));
+        assert_eq!(
+            (s.started, s.ended, s.model.as_ref()),
+            (Some(2000), None, None)
+        );
+        assert_eq!(s.runtime(9000), None, "finished, but no one knows when");
+    }
+
+    #[test]
+    fn a_transcript_overrides_starting_options_only_where_it_knows() {
+        let mut s = session("a", false, Status::Working);
+        s.model = Some("opus".into());
+        s.effort = Some("high".into());
+        s.apply(Latest {
+            model: Some("claude-opus-5-6".into()),
+            effort: None,
+            context: Some(9),
+        });
+        assert_eq!(s.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!((s.effort.as_deref(), s.context), (Some("high"), Some(9)));
+    }
+
+    #[test]
+    fn peeks_are_not_listed() {
+        let peek = format!(r#"[{{"kind":"interactive","sessionId":"s","name":"{PEEK_NAME}"}}]"#);
+        assert!(build(&peek, |_| None).unwrap().is_empty());
+    }
+
+    #[test]
     fn unnamed_session_is_named_after_its_id() {
         let s = one(r#"{"cwd":"/p","kind":"interactive","sessionId":"f2acdb40-21cd"}"#);
         assert_eq!(s.name, "f2acdb40");
@@ -338,30 +455,47 @@ mod tests {
             shells: None,
             tasks: None,
             monitors: None,
+            model: None,
+            effort: None,
+            context: None,
+            started: Some(1000),
+            ended: None,
         }
     }
 
     #[test]
     fn ended_interactive_sessions_stay_as_stopped() {
         let mut tracker = Tracker::default();
-        tracker.update(vec![
-            session("i", true, Status::Working),
-            session("b", false, Status::Done),
-        ]);
-        let after = tracker.update(vec![]);
+        tracker.update(
+            vec![
+                session("i", true, Status::Working),
+                session("b", false, Status::Done),
+            ],
+            5000,
+        );
+        tracker.update(vec![], 7000);
+        let after = tracker.update(vec![], 9000);
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].session_id, "i");
         assert_eq!(after[0].status, Status::Stopped);
         assert_eq!(after[0].pid, None);
+        assert_eq!(
+            after[0].runtime(9000),
+            Some(6000),
+            "frozen when first missed"
+        );
     }
 
     #[test]
     fn rows_sort_by_status_then_name() {
-        let out = Tracker::default().update(vec![
-            session("c", false, Status::Done),
-            session("b", false, Status::Waiting),
-            session("a", false, Status::Done),
-        ]);
+        let out = Tracker::default().update(
+            vec![
+                session("c", false, Status::Done),
+                session("b", false, Status::Waiting),
+                session("a", false, Status::Done),
+            ],
+            0,
+        );
         let names: Vec<_> = out.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["b", "a", "c"]);
     }

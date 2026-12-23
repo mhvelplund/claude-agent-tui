@@ -1,8 +1,10 @@
 //! A terminal dashboard for Claude Code sessions.
 
 mod agents;
+mod columns;
 mod open;
 mod procs;
+mod transcript;
 mod ui;
 
 use std::{
@@ -14,6 +16,7 @@ use std::{
 };
 
 use anyhow::Result;
+use jiff::Timestamp;
 use ratatui::{
     DefaultTerminal,
     crossterm::{
@@ -26,7 +29,7 @@ use ratatui::{
     },
 };
 
-use crate::{agents::Session, procs::Usage, ui::App};
+use crate::{agents::Session, procs::Usage, transcript::Transcripts, ui::App};
 
 const REFRESH: Duration = Duration::from_secs(2);
 
@@ -60,13 +63,14 @@ fn main() -> Result<()> {
 fn refresh() -> Result<Receiver<Snapshot>> {
     let mut sampler = procs::Sampler::new()?;
     let mut tracker = agents::Tracker::default();
+    let mut transcripts = Transcripts::new(agents::config_dir());
     // CPU use needs earlier samples to compare against.
     sampler.sample();
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         loop {
-            let sessions = agents::fetch()
-                .map(|list| tracker.update(list))
+            let sessions = agents::fetch(&mut transcripts)
+                .map(|list| tracker.update(list, now()))
                 .map_err(|e| format!("{e:#}"));
             let procs = sampler.sample();
             let usage = sessions
@@ -82,6 +86,11 @@ fn refresh() -> Result<Receiver<Snapshot>> {
         }
     });
     Ok(receiver)
+}
+
+/// Milliseconds since the epoch.
+fn now() -> i64 {
+    Timestamp::now().as_millisecond()
 }
 
 fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result<()> {
@@ -106,6 +115,7 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
                 }
             }
         }
+        app.now = now();
         terminal.draw(|frame| app.draw(frame))?;
         if !event::poll(Duration::from_millis(200))? {
             continue;
