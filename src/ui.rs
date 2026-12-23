@@ -338,7 +338,7 @@ mod tests {
         list[0].monitors = Some(1);
         list[0].model = Some("claude-opus-5-6".into());
         list[0].effort = Some("xhigh".into());
-        list[0].context = Some(331_000);
+        list[0].context = Some(325_000);
         list[0].started = Some(1000);
         list[0].ended = Some(253_000);
         app.set_sessions(list);

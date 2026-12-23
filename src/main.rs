@@ -109,6 +109,7 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
     let mut app = App::default();
     app.settings = Settings::load();
     let mut work = Work::new();
+    let mut input = Input::default();
     app.message = Some("Loading…".into());
     // A refresh error is cleared by the next good one; other messages by input.
     let mut stale = true;
@@ -137,26 +138,7 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
         }
         work.receive(&mut app);
         terminal.draw(|frame| app.draw(frame))?;
-        if !event::poll(Duration::from_millis(200))? {
-            continue;
-        }
-        let action = match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
-                // Windows sends a paste as key presses. A tab with more input right
-                // behind it is pasted text, not a move to the next field.
-                if key.code == KeyCode::Tab && app.takes_tabs() && event::poll(Duration::ZERO)? {
-                    app.paste("\t");
-                    continue;
-                }
-                app.on_key(key)
-            }
-            Event::Paste(text) => {
-                app.paste(&text);
-                Action::None
-            }
-            Event::Mouse(mouse) if app.on_mouse(mouse) => Action::Open,
-            _ => Action::None,
-        };
+        let action = input.act(&mut app)?;
         match action {
             Action::None => {}
             Action::Quit => return Ok(()),
@@ -171,6 +153,66 @@ fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result
             Action::Handoff(session, path) => work.hand_off(*session, path),
             Action::Peek(session) => work.peek(*session),
         }
+    }
+}
+
+#[derive(Default)]
+struct Input {
+    /// Read while looking ahead.
+    next: Option<Event>,
+}
+
+impl Input {
+    /// Waits briefly for input, then handles all there is up to the first action. A
+    /// redraw per event would make long pastes crawl.
+    fn act(&mut self, app: &mut App) -> Result<Action> {
+        let mut patience = Duration::from_millis(200);
+        while let Some(event) = self.read(patience)? {
+            patience = Duration::ZERO;
+            let action = match event {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    if key.code == KeyCode::Tab && app.takes_tabs() && self.more_typed()? {
+                        app.paste("\t");
+                        continue;
+                    }
+                    app.on_key(key)
+                }
+                Event::Paste(text) => {
+                    app.paste(&text);
+                    Action::None
+                }
+                Event::Mouse(mouse) if app.on_mouse(mouse) => Action::Open,
+                _ => Action::None,
+            };
+            if action != Action::None {
+                return Ok(action);
+            }
+        }
+        Ok(Action::None)
+    }
+
+    fn read(&mut self, patience: Duration) -> Result<Option<Event>> {
+        if let Some(event) = self.next.take() {
+            return Ok(Some(event));
+        }
+        Ok(if event::poll(patience)? {
+            Some(event::read()?)
+        } else {
+            None
+        })
+    }
+
+    /// Windows sends a paste as key presses. A tab with another press right behind it
+    /// is pasted text, not a move to the next field. Its own release doesn't count: some
+    /// terminals send that at the same moment.
+    fn more_typed(&mut self) -> Result<bool> {
+        while let Some(event) = self.read(Duration::ZERO)? {
+            if !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
+                self.next = Some(event);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -190,6 +232,7 @@ struct Work {
     handoffs: Vec<Handoff>,
     peeking: Option<String>,
     launching: usize,
+    finishing: usize,
 }
 
 impl Work {
@@ -201,6 +244,7 @@ impl Work {
             handoffs: Vec::new(),
             peeking: None,
             launching: 0,
+            finishing: 0,
         }
     }
 
@@ -275,7 +319,8 @@ impl Work {
     }
 
     /// Stops the copy, and removes it where that can't take a worktree with it.
-    fn finish(&self, handoff: Handoff, sessions: &[Session]) {
+    fn finish(&mut self, handoff: Handoff, sessions: &[Session]) {
+        self.finishing += 1;
         let copy = sessions.iter().find(|s| s.id == handoff.copy).cloned();
         self.start(move || {
             let mut problem = String::new();
@@ -324,7 +369,10 @@ impl Work {
                     self.handoffs.retain(|h| h.copy.is_some() || h.path != path);
                     app.message = Some(format!("Handoff failed: {error}"));
                 }
-                Report::HandedOff(message) => app.message = Some(message),
+                Report::HandedOff(message) => {
+                    self.finishing -= 1;
+                    app.message = Some(message);
+                }
                 Report::Peeked(name, result) => {
                     self.peeking = None;
                     match result {
@@ -351,6 +399,9 @@ impl Work {
                 Some(_) => "a copy is writing the document",
             };
             parts.push(format!("Handing off {}: {stage}…", handoff.name));
+        }
+        if self.finishing > 0 {
+            parts.push("Document written; stopping the copy…".into());
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }

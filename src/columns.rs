@@ -93,7 +93,8 @@ impl Column {
             Column::Model => s.model.as_deref().map(short_model),
             Column::Effort => s.effort.clone(),
             Column::Context => s.context.map(|tokens| match window_of(s) {
-                Some(window) => format!("{}%", tokens * 100 / window),
+                // Rounded, like Claude Code's own figure.
+                Some(window) => format!("{}%", (tokens * 100 + window / 2) / window),
                 None => format!("{}k", tokens / 1000),
             }),
             Column::Runtime => s.runtime(now).map(duration),
