@@ -4,6 +4,15 @@ A terminal dashboard for Claude Code sessions: status, summary, model, effort, c
 commands, subagents and monitors, and CPU and memory for each session's process tree. Open a session from the list;
 leaving it brings you back. You can also start agents, peek at them and have them write a handoff document.
 
+<p>
+  <a href="docs/img/tui1.png" target="_blank"><img src="docs/img/tui1.png" alt="Session list" width="45%" align="left"></a>
+  <a href="docs/img/tui2.png" target="_blank"><img src="docs/img/tui2.png" alt="Peek popup with a session's progress" width="45%" align="right"></a>
+  <br clear="all"><br>
+  <a href="docs/img/tui3.png" target="_blank"><img src="docs/img/tui3.png" alt="New agent form" width="45%" align="left"></a>
+  <a href="docs/img/tui4.png" target="_blank"><img src="docs/img/tui4.png" alt="Settings popup with columns and sorting" width="45%" align="right"></a>
+  <br clear="all">
+</p>
+
 ## Run
 
 Needs `claude` on your `PATH`.
@@ -29,8 +38,8 @@ cargo install --path .   # then: claude-agent-tui
 | `?`                             | show the keys                                            |
 | `q` / `Esc` / `Ctrl+C`          | quit the dashboard                                       |
 
-In a popup, `Esc` closes it. Windows Terminal and VS Code open their own settings with `Ctrl+,`, so use `,` or
-`AltGr+,` there.
+In a popup, `Esc` closes it. Windows Terminal and VS Code open their own settings with `Ctrl+,`, so use `,` or `AltGr+,`
+there.
 
 Inside a background session, `Ctrl+Z` detaches and returns to the dashboard. The agent keeps running. `←` on an empty
 prompt and `/exit` also detach, but go to Claude's own agent view first; quit that to get back.
@@ -42,16 +51,15 @@ opened. One that ends while the dashboard is open stays listed as stopped, and o
 
 `n` asks for a folder, then a prompt, a model (`fable`, `opus`, `sonnet` by default, or `haiku`) and a mode: `plan` (the
 default) or `auto`. `Enter` adds a line to the prompt, `Tab` moves on to the model, the mode and `[ Start ]`. The effort
-is your Claude Code default. Claude refuses folders you
-haven't trusted yet; run `claude` there once first.
+is your Claude Code default. Claude refuses folders you haven't trusted yet; run `claude` there once first.
 
 ## Handoff
 
 `h` asks where to save the document, then stops the session for good. A temporary copy of the session, with the whole
 conversation and the same model, writes what another agent needs to continue, and is then removed. The copy edits files
-without asking (`acceptEdits`), is told to touch only the document, and shows as an extra row, `Writing handoff: …`, while it works. It writes
-in the system temp folder, since a background session may not edit a repository's checkout; the dashboard then moves the
-document to the path you chose.
+without asking (`acceptEdits`), is told to touch only the document, and shows as an extra row, `Writing handoff: …`,
+while it works. It writes in the system temp folder, since a background session may not edit a repository's checkout;
+the dashboard then moves the document to the path you chose.
 
 - No agent takes over the work. The document waits until you give it to one, and says so at the top.
 - If the copy asks something or fails, it is left in the list for you to open.
@@ -61,24 +69,24 @@ document to the path you chose.
 ## Peek
 
 `p` has Haiku read the session's first request, plans, task lists and latest activity, and sum up where it is. The
-percentage is Haiku's estimate from the agent's own plan; the agent isn't asked, so it isn't disturbed. Nothing is saved,
-but each peek uses a little of your plan's usage.
+percentage is Haiku's estimate from the agent's own plan; the agent isn't asked, so it isn't disturbed. Nothing is
+saved, but each peek uses a little of your plan's usage.
 
 ## Rename
 
 `r` opens a box with the current name. `Enter` sets it. `Shift+Enter`, or `Enter` on an empty box, has the session pick
-its own name, like `/rename` without a name. `Ctrl+U` clears the box. Some terminals can't tell `Shift+Enter` from `Enter`
-unless they are set up for it; Claude Code's `/terminal-setup` does that for VS Code.
+its own name, like `/rename` without a name. `Ctrl+U` clears the box. Some terminals can't tell `Shift+Enter` from
+`Enter` unless they are set up for it; Claude Code's `/terminal-setup` does that for VS Code.
 
-A running session is renamed by briefly attaching to it in a hidden terminal and typing `/rename`. That is refused if its
-prompt holds a draft or a question. If you have the session open in another terminal, that one is disconnected; the
+A running session is renamed by briefly attaching to it in a hidden terminal and typing `/rename`. That is refused if
+its prompt holds a draft or a question. If you have the session open in another terminal, that one is disconnected; the
 session keeps running.
 
 ## Settings
 
-`,` picks the visible columns, the column to sort by (it can be hidden) and the order. Missing values sort last. Settings
-are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPDATA%` on Windows, `~/.config` on Linux,
-`~/Library/Application Support` on macOS).
+`,` picks the visible columns, the column to sort by (it can be hidden) and the order. Missing values sort last.
+Settings are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPDATA%` on Windows, `~/.config`
+on Linux, `~/Library/Application Support` on macOS).
 
 ## Status
 
@@ -99,11 +107,11 @@ are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPD
 - `MODEL`, `EFFORT` and `CTX`: the latest reply in the session's transcript, `projects/*/<session>.jsonl` under
   `~/.claude`. `CTX` is the share of the model's context window in use, from a built-in list of window sizes; for models
   not on the list it is the number of tokens. This format is undocumented too.
-- `RUNTIME`: time since the session was created, including time spent waiting. It stops when the session is done, stopped
-  or failed.
-- The bottom right corner shows how much of your 5-hour usage limit is spent and when it resets, from `claude -p "/usage"`.
-  Asking uses none of your quota. It is checked every minute while any session is working, and every 5 minutes otherwise or
-  after a failed check. It only shows with a Claude subscription.
+- `RUNTIME`: time since the session was created, including time spent waiting. It stops when the session is done,
+  stopped or failed.
+- The bottom right corner shows how much of your 5-hour usage limit is spent and when it resets, from
+  `claude -p "/usage"`. Asking uses none of your quota. It is checked every minute while any session is working, and
+  every 5 minutes otherwise or after a failed check. It only shows with a Claude subscription.
 - Summary and counts: `jobs/<id>/state.json` under `~/.claude` (or `CLAUDE_CONFIG_DIR`). This format is undocumented, so
   a Claude Code update could blank these columns.
 - CPU (percent of the whole machine) and memory: the session's process and its descendants.
