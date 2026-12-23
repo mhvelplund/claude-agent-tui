@@ -49,10 +49,11 @@ haven't trusted yet; run `claude` there once first.
 
 `h` asks where to save the document, then stops the session for good. A temporary copy of the session, with the whole
 conversation and the same model, writes what another agent needs to continue, and is then removed. The copy edits files
-without asking (`acceptEdits`), is told to touch only the document, and shows as an extra row while it works. It writes
+without asking (`acceptEdits`), is told to touch only the document, and shows as an extra row, `Writing handoff: …`, while it works. It writes
 in the system temp folder, since a background session may not edit a repository's checkout; the dashboard then moves the
 document to the path you chose.
 
+- No agent takes over the work. The document waits until you give it to one, and says so at the top.
 - If the copy asks something or fails, it is left in the list for you to open.
 - If you quit the dashboard before it is done, the copy finishes the document but stays in the list.
 - In a git worktree the copy is only stopped, because removing a session can delete its worktree.

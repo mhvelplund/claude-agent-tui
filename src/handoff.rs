@@ -130,12 +130,16 @@ fn draft_path() -> PathBuf {
 
 pub fn prompt(path: &Path) -> String {
     format!(
-        "Stop all other work now. You will not run again after this. Another agent, which \
-         knows nothing about this conversation, will pick up the work later, and a handoff \
-         document is all it will get from you.\n\n\
+        "Stop all other work now. You will not run again after this. Your only task \
+         is to write a handoff document. Nobody takes over now: don't continue the work, and \
+         don't start, message or schedule another agent. At some later time the user may give \
+         the document to a new agent, which knows nothing about this conversation and gets \
+         nothing else from you.\n\n\
          Write that document in Markdown to this exact path, replacing any file there:\n\
          {}\n\n\
-         Cover, as far as they apply:\n\
+         Begin the document with a short note that the work is paused, and that whoever reads \
+         it should not start on it until the user asks them to.\n\n\
+         Then cover, as far as they apply:\n\
          - the goal, in the user's terms, and any constraints or preferences they gave\n\
          - what is finished, and how it was checked\n\
          - what was in progress when you were stopped, and what is left, in order\n\
@@ -269,6 +273,18 @@ mod tests {
         assert!(handoff.written());
         fs::remove_file(path).unwrap();
         assert!(!handoff.written());
+    }
+
+    #[test]
+    fn nobody_is_told_to_take_over_now() {
+        let prompt = prompt(Path::new("/tmp/x.md"));
+        for part in [
+            "/tmp/x.md",
+            "don't start, message or schedule another agent",
+            "should not start on it until the user asks",
+        ] {
+            assert!(prompt.contains(part), "{part}");
+        }
     }
 
     #[test]

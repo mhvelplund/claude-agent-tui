@@ -75,7 +75,9 @@ impl Launch {
 /// Starts a copy of a stopped session that may write `document` without asking.
 pub fn copy_for_handoff(session: &Session, document: &Path) -> Vec<String> {
     let rule = format!("Edit({})", rule_path(document));
-    let mut args = strings(["--bg", "--resume", &session.session_id]);
+    // Named so that it doesn't look like an agent that has taken over.
+    let name = format!("Writing handoff: {}", session.name);
+    let mut args = strings(["--bg", "--resume", &session.session_id, "--name", &name]);
     for (flag, value) in [("--model", &session.model), ("--effort", &session.effort)] {
         if let Some(value) = value {
             args.extend(strings([flag, value]));
@@ -266,8 +268,16 @@ mod tests {
         };
         let args = copy_for_handoff(&session, Path::new(path));
         assert_eq!(
-            args[..5],
-            ["--bg", "--resume", "full-id", "--model", "claude-opus-5-6"]
+            args[..7],
+            [
+                "--bg",
+                "--resume",
+                "full-id",
+                "--name",
+                "Writing handoff: full-id",
+                "--model",
+                "claude-opus-5-6"
+            ]
         );
         assert!(!args.contains(&"--effort".into()), "unknown");
         assert!(args.contains(&rule.into()), "{args:?}");
