@@ -1,39 +1,213 @@
 //! The table, the footer and the selection.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 
+use jiff::tz::TimeZone;
 use ratatui::{
     Frame,
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
     layout::{Constraint, Layout, Position, Rect},
-    style::{Color, Modifier, Style, Stylize},
+    style::{Modifier, Style, Stylize},
     text::Line,
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap},
 };
 
 use crate::{
-    agents::{Session, Status},
+    agents::Session,
+    columns,
+    form::typed,
+    open::Launch,
+    popups::{self, KEYS, Popup, Reply, SettingsPage},
     procs::Usage,
+    quota::Quota,
+    settings::Settings,
 };
 
 #[derive(Default)]
 pub struct App {
     pub sessions: Vec<Session>,
     pub usage: HashMap<u32, Usage>,
+    pub settings: Settings,
     pub message: Option<String>,
+    /// Shown in place of the key hints while something is going on.
+    pub progress: Option<String>,
+    pub quota: Option<Quota>,
+    /// Selected as soon as a session with this job id is listed.
+    pub select_id: Option<String>,
+    popup: Option<Popup>,
+    /// Results that arrived while another popup was open.
+    waiting: VecDeque<Popup>,
+    /// Milliseconds since the epoch, for running times.
+    pub now: i64,
     table: TableState,
     /// Where the rows were last drawn, for mouse hit-testing.
     rows: Rect,
 }
 
+/// What a key asks the main loop to do.
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    None,
+    Quit,
+    Open,
+    /// Run `claude stop` or `claude rm` on the selected session.
+    Manage(&'static str),
+    Launch(Launch),
+    Handoff(Box<Session>, PathBuf),
+    Peek(Box<Session>),
+    /// Without a name, the session picks its own.
+    Rename(Box<Session>, Option<String>),
+    SaveSettings,
+}
+
 impl App {
-    /// Replaces the list, keeping the same session selected.
+    pub fn on_key(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            return Action::Quit;
+        }
+        self.message = None;
+        if let Some(popup) = &mut self.popup {
+            let action = match popup.on_key(key, &mut self.settings) {
+                Reply::Stay => Action::None,
+                Reply::Do(action) => action,
+                Reply::Switch(next) => {
+                    self.popup = Some(next);
+                    Action::None
+                }
+                Reply::Close => {
+                    self.popup = self.waiting.pop_front();
+                    Action::None
+                }
+                Reply::Finish(action) => {
+                    self.popup = self.waiting.pop_front();
+                    action
+                }
+            };
+            if action == Action::SaveSettings {
+                let sessions = std::mem::take(&mut self.sessions);
+                let selected = self.table.selected().and_then(|at| sessions.get(at));
+                let selected = selected.map(|s| s.session_id.clone());
+                self.sort(sessions, selected);
+            }
+            return action;
+        }
+        match key.code {
+            // With any modifier: terminals differ in how they report Ctrl and AltGr.
+            KeyCode::Char(',') => {
+                self.popup = Some(Popup::Settings(SettingsPage::new(&self.settings)))
+            }
+            KeyCode::Esc => return Action::Quit,
+            KeyCode::Up => self.move_by(-1),
+            KeyCode::Down => self.move_by(1),
+            KeyCode::Enter => return Action::Open,
+            KeyCode::Delete => return Action::Manage("rm"),
+            _ => match typed(key) {
+                Some('q') => return Action::Quit,
+                Some('k') => self.move_by(-1),
+                Some('j') => self.move_by(1),
+                Some('s') => return Action::Manage("stop"),
+                Some('x') => return Action::Manage("rm"),
+                Some('?') => self.popup = Some(Popup::help()),
+                Some('n') => self.popup = Some(popups::new_agent(self.selected())),
+                Some('h') => match self.selected() {
+                    Some(s) if s.id.is_some() && !s.interactive => {
+                        self.popup = Some(popups::handoff(s));
+                    }
+                    Some(_) => {
+                        self.message = Some("Only background sessions can be handed off.".into());
+                    }
+                    None => {}
+                },
+                Some('r') => match self.selected() {
+                    Some(s) if s.id.is_some() && !s.interactive => {
+                        self.popup = Some(popups::rename(s));
+                    }
+                    Some(_) => {
+                        self.message = Some("Only background sessions can be renamed.".into());
+                    }
+                    None => {}
+                },
+                Some('p') => {
+                    if let Some(s) = self.selected() {
+                        return Action::Peek(Box::new(s.clone()));
+                    }
+                }
+                _ => {}
+            },
+        }
+        Action::None
+    }
+
+    /// Returns whether the click opens a session.
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
+        if self.popup.is_some() {
+            return false;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.message = None;
+                return self.select_at(mouse.column, mouse.row);
+            }
+            MouseEventKind::ScrollUp => self.move_by(-1),
+            MouseEventKind::ScrollDown => self.move_by(1),
+            _ => {}
+        }
+        false
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if let Some(popup) = &mut self.popup {
+            popup.paste(text);
+        }
+    }
+
+    pub fn takes_tabs(&self) -> bool {
+        self.popup.as_ref().is_some_and(Popup::takes_tabs)
+    }
+
+    /// Shows text now, or once the open popup closes.
+    pub fn show(&mut self, title: &str, body: String) {
+        let popup = Popup::text(title, body);
+        if self.popup.is_some() {
+            self.waiting.push_back(popup);
+        } else {
+            self.popup = Some(popup);
+        }
+    }
+
+    /// Replaces the list, sorts it and keeps the same session selected.
     pub fn set_sessions(&mut self, sessions: Vec<Session>) {
-        let kept = self
-            .selected()
-            .and_then(|old| sessions.iter().position(|s| s.session_id == old.session_id));
-        let index = kept.unwrap_or_else(|| self.table.selected().unwrap_or(0));
-        self.sessions = sessions;
-        self.select(index);
+        let started = self
+            .select_id
+            .as_ref()
+            .and_then(|id| sessions.iter().find(|s| s.id.as_ref() == Some(id)))
+            .map(|s| s.session_id.clone());
+        if started.is_some() {
+            self.select_id = None;
+        }
+        let selected = started.or_else(|| self.selected().map(|s| s.session_id.clone()));
+        self.sort(sessions, selected);
+    }
+
+    fn sort(&mut self, mut sessions: Vec<Session>, selected: Option<String>) {
+        let Settings { sort, order, .. } = self.settings;
+        sessions.sort_by_cached_key(|s| (s.name.clone(), s.session_id.clone()));
+        let mut keyed: Vec<_> = sessions
+            .into_iter()
+            .map(|s| (sort.sort_key(&s, self.usage_of(&s), self.now), s))
+            .collect();
+        keyed.sort_by(|(a, _), (b, _)| columns::compare(a, b, order));
+        self.sessions = keyed.into_iter().map(|(_, s)| s).collect();
+        let kept = selected.and_then(|id| self.sessions.iter().position(|s| s.session_id == id));
+        self.select(kept.unwrap_or_else(|| self.table.selected().unwrap_or(0)));
+    }
+
+    fn usage_of(&self, session: &Session) -> Option<&Usage> {
+        self.usage.get(&session.pid?)
     }
 
     pub fn selected(&self) -> Option<&Session> {
@@ -73,36 +247,14 @@ impl App {
             ..table_area
         };
 
-        let header = Row::new([
-            "STATUS", "NAME", "SUMMARY", "SHELLS", "TASKS", "MON", "CPU", "MEM",
-        ])
-        .style(Style::new().add_modifier(Modifier::BOLD));
+        let columns = self.settings.visible();
+        let header = Row::new(columns.iter().map(|c| c.title()))
+            .style(Style::new().add_modifier(Modifier::BOLD));
         let rows = self.sessions.iter().map(|s| {
-            let usage = s.pid.and_then(|pid| self.usage.get(&pid));
-            let (label, color) = appearance(s.status);
-            Row::new([
-                Cell::from(label).style(Style::new().fg(color)),
-                Cell::from(s.name.as_str()),
-                Cell::from(s.summary.as_deref().unwrap_or("-")),
-                Cell::from(or_dash(s.shells)),
-                Cell::from(or_dash(s.tasks)),
-                Cell::from(or_dash(s.monitors)),
-                Cell::from(or_dash(usage.map(|u| format!("{:.1}%", u.cpu)))),
-                Cell::from(or_dash(
-                    usage.map(|u| format!("{} MB", u.mem / (1024 * 1024))),
-                )),
-            ])
+            let usage = self.usage_of(s);
+            Row::new(columns.iter().map(|column| column.cell(s, usage, self.now)))
         });
-        let widths = [
-            Constraint::Length(8),
-            Constraint::Fill(1),
-            Constraint::Fill(2),
-            Constraint::Length(6),
-            Constraint::Length(5),
-            Constraint::Length(3),
-            Constraint::Length(6),
-            Constraint::Length(8),
-        ];
+        let widths = columns.iter().map(|c| c.width());
         let table = Table::new(rows, widths)
             .header(header)
             .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
@@ -121,12 +273,13 @@ impl App {
             )));
             details.push(Line::from(s.summary.as_deref().unwrap_or("")));
         }
-        let hint = match &self.message {
+        let hint = match self.message.as_ref().or(self.progress.as_ref()) {
             Some(message) => Line::from(message.as_str()).yellow(),
-            None => Line::from(
-                "↑/↓ select · enter open · s stop · x/del remove · q quit · ctrl+z returns here",
-            )
-            .dim(),
+            None => {
+                let hints = KEYS.map(|(_, hint, _)| hint);
+                let shown: Vec<_> = hints.into_iter().filter(|h| !h.is_empty()).collect();
+                Line::from(shown.join(" · ")).dim()
+            }
         };
         let [detail_area, hint_area] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(footer_area);
@@ -134,23 +287,26 @@ impl App {
             .wrap(Wrap { trim: true })
             .block(Block::new().borders(Borders::TOP));
         frame.render_widget(details, detail_area);
+        let quota = self.quota.and_then(|quota| {
+            let text = quota.text(self.now, TimeZone::system())?;
+            Some(Line::styled(text, quota.color()))
+        });
+        // A spare column at the edge: terminals disagree on how wide the clock is.
+        let width = quota.as_ref().map_or(0, |line| line.width() as u16 + 1);
+        let [hint_area, _, quota_area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(width.min(1)),
+            Constraint::Length(width),
+        ])
+        .areas(hint_area);
         frame.render_widget(hint, hint_area);
+        if let Some(quota) = quota {
+            frame.render_widget(quota, quota_area);
+        }
+        if let Some(popup) = &mut self.popup {
+            popup.draw(frame, &self.settings);
+        }
     }
-}
-
-fn appearance(status: Status) -> (&'static str, Color) {
-    match status {
-        Status::Waiting => ("waiting", Color::Yellow),
-        Status::Working => ("working", Color::Cyan),
-        Status::Idle => ("idle", Color::White),
-        Status::Failed => ("failed", Color::Red),
-        Status::Done => ("done", Color::Green),
-        Status::Stopped => ("stopped", Color::DarkGray),
-    }
-}
-
-fn or_dash<T: ToString>(value: Option<T>) -> String {
-    value.map_or_else(|| "-".into(), |v| v.to_string())
 }
 
 #[cfg(test)]
@@ -158,7 +314,12 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
 
     use super::*;
-    use crate::agents::build;
+    use crate::{
+        agents::{Status, build},
+        columns::Column,
+        quota,
+        settings::Order,
+    };
 
     fn sessions(specs: &[(&str, &str)]) -> Vec<Session> {
         let agents: Vec<String> = specs
@@ -206,6 +367,11 @@ mod tests {
         list[0].shells = Some(4);
         list[0].tasks = Some(2);
         list[0].monitors = Some(1);
+        list[0].model = Some("claude-opus-5-6".into());
+        list[0].effort = Some("xhigh".into());
+        list[0].context = Some(325_000);
+        list[0].started = Some(1000);
+        list[0].ended = Some(253_000);
         app.set_sessions(list);
         app.usage.insert(
             7,
@@ -215,9 +381,31 @@ mod tests {
             },
         );
         let (_, row) = line_of(&render(&mut app), "alpha");
-        for part in ["done", "All green", " 4 ", " 2 ", " 1 ", "12.3%", "300 MB"] {
+        for part in [
+            "done",
+            "All green",
+            " 4 ",
+            " 2 ",
+            " 1 ",
+            "12.3%",
+            "300 MB",
+            "opus-5-6",
+            "xhigh",
+            "33%",
+            "4m 12s",
+        ] {
             assert!(row.contains(part), "{part:?} missing from {row:?}");
         }
+    }
+
+    #[test]
+    fn context_of_an_unknown_model_is_shown_in_tokens() {
+        let mut app = App::default();
+        let mut list = sessions(&[("alpha", "done")]);
+        list[0].model = Some("qwen3".into());
+        list[0].context = Some(331_000);
+        app.set_sessions(list);
+        line_of(&render(&mut app), "331k");
     }
 
     #[test]
@@ -227,7 +415,7 @@ mod tests {
         let (_, row) = line_of(&render(&mut app), "alpha");
         assert_eq!(
             row.split_whitespace().filter(|w| *w == "-").count(),
-            6,
+            10,
             "{row:?}"
         );
     }
@@ -269,8 +457,57 @@ mod tests {
         let mut app = App::default();
         app.set_sessions(sessions(&[("a", "done"), ("b", "done")]));
         app.move_by(1);
-        app.set_sessions(sessions(&[("b", "done"), ("a", "done")]));
+        app.set_sessions(sessions(&[("a", "done"), ("b", "blocked")]));
+        assert_eq!(names(&app), ["b", "a"]);
         assert_eq!(app.selected().unwrap().name, "b");
+    }
+
+    fn names(app: &App) -> Vec<&str> {
+        app.sessions.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    #[test]
+    fn rows_sort_by_status_then_name_by_default() {
+        let mut app = App::default();
+        app.set_sessions(sessions(&[("c", "done"), ("b", "blocked"), ("a", "done")]));
+        assert_eq!(names(&app), ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn missing_values_sort_last_in_both_directions() {
+        let mut list = sessions(&[("a", "done"), ("b", "done"), ("c", "done"), ("d", "done")]);
+        list[1].context = Some(10_000);
+        list[2].context = Some(90_000);
+        let mut app = App::default();
+        app.settings.sort = Column::Context;
+        app.set_sessions(list.clone());
+        assert_eq!(names(&app), ["b", "c", "a", "d"]);
+        app.settings.order = Order::Descending;
+        app.set_sessions(list);
+        assert_eq!(names(&app), ["c", "b", "a", "d"]);
+    }
+
+    #[test]
+    fn effort_sorts_by_level_not_alphabet() {
+        let mut list = sessions(&[("a", "done"), ("b", "done"), ("c", "done")]);
+        for (s, effort) in list.iter_mut().zip(["max", "low", "high"]) {
+            s.effort = Some(effort.into());
+        }
+        let mut app = App::default();
+        app.settings.sort = Column::Effort;
+        app.set_sessions(list);
+        assert_eq!(names(&app), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn hidden_columns_are_not_drawn() {
+        let mut app = App::default();
+        app.settings.toggle(Column::Summary);
+        let (_, header) = line_of(&render(&mut app), "STATUS");
+        assert!(
+            !header.contains("SUMMARY") && header.contains("MODEL"),
+            "{header:?}"
+        );
     }
 
     #[test]
@@ -312,5 +549,301 @@ mod tests {
         let (y, _) = line_of(&render(&mut app), "job38");
         assert!(app.select_at(5, y));
         assert_eq!(app.selected().unwrap().name, "job38");
+    }
+
+    fn press(app: &mut App, codes: &[KeyCode]) -> Action {
+        codes
+            .iter()
+            .map(|code| app.on_key(KeyEvent::new(*code, KeyModifiers::NONE)))
+            .last()
+            .unwrap()
+    }
+
+    fn type_in(app: &mut App, text: &str) {
+        press(app, &text.chars().map(KeyCode::Char).collect::<Vec<_>>());
+    }
+
+    /// One background session `alpha` in a folder that exists.
+    fn alpha() -> App {
+        let mut app = App::default();
+        let mut list = sessions(&[("alpha", "done")]);
+        list[0].id = Some("ab12".into());
+        list[0].cwd = std::env::temp_dir().display().to_string();
+        app.set_sessions(list);
+        app
+    }
+
+    #[test]
+    fn keys_map_to_actions() {
+        let mut app = alpha();
+        for (code, action) in [
+            (KeyCode::Enter, Action::Open),
+            (KeyCode::Char('s'), Action::Manage("stop")),
+            (KeyCode::Char('x'), Action::Manage("rm")),
+            (KeyCode::Delete, Action::Manage("rm")),
+            (KeyCode::Char('q'), Action::Quit),
+            (KeyCode::Esc, Action::Quit),
+        ] {
+            assert_eq!(press(&mut app, &[code]), action);
+        }
+        assert!(matches!(
+            press(&mut app, &[KeyCode::Char('p')]),
+            Action::Peek(s) if s.name == "alpha"
+        ));
+    }
+
+    #[test]
+    fn escape_closes_a_popup_and_keys_do_not_reach_the_table() {
+        for key in ['?', ',', 'n', 'h', 'r'] {
+            let mut app = alpha();
+            press(&mut app, &[KeyCode::Char(key)]);
+            assert!(app.popup.is_some(), "{key}");
+            render(&mut app);
+            assert_eq!(press(&mut app, &[KeyCode::Char('x')]), Action::None);
+            assert_eq!(press(&mut app, &[KeyCode::Esc]), Action::None);
+            assert!(app.popup.is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn popups_fit_any_screen() {
+        for key in ['?', ',', 'n', 'h', 'r'] {
+            for (width, height) in [(1, 1), (10, 3), (30, 8), (200, 60)] {
+                let mut app = alpha();
+                press(&mut app, &[KeyCode::Char(key)]);
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                terminal.draw(|f| app.draw(f)).unwrap();
+                // The prompt form, or an open dropdown.
+                let more = if key == ',' {
+                    vec![KeyCode::Down; 12]
+                } else {
+                    vec![]
+                };
+                for code in more.into_iter().chain([KeyCode::Enter]) {
+                    press(&mut app, &[code]);
+                }
+                terminal.draw(|f| app.draw(f)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn comma_opens_settings_with_ctrl_altgr_or_nothing() {
+        for modifiers in [
+            KeyModifiers::NONE,
+            KeyModifiers::CONTROL,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::ALT,
+        ] {
+            let mut app = alpha();
+            app.on_key(KeyEvent::new(KeyCode::Char(','), modifiers));
+            assert!(
+                matches!(app.popup, Some(Popup::Settings(_))),
+                "{modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_and_footer_name_every_key() {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char('?')]);
+        let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let screen = lines(terminal.backend().buffer()).join("\n");
+        for (_, hint, description) in KEYS {
+            assert!(screen.contains(description), "{description}");
+            assert!(screen.contains(hint), "{hint}");
+        }
+    }
+
+    #[test]
+    fn settings_hide_columns_and_sort_at_once() {
+        let mut app = App::default();
+        app.set_sessions(sessions(&[("a", "done"), ("b", "done")]));
+        press(
+            &mut app,
+            &[KeyCode::Char(','), KeyCode::Down, KeyCode::Down],
+        );
+        assert_eq!(press(&mut app, &[KeyCode::Char(' ')]), Action::SaveSettings);
+        assert!(!app.settings.shows(Column::Summary));
+        // On to "Sort by": pick NAME, then "Order": descending.
+        press(&mut app, &[KeyCode::Down; 10]);
+        press(&mut app, &[KeyCode::Enter, KeyCode::Down]);
+        assert_eq!(press(&mut app, &[KeyCode::Enter]), Action::SaveSettings);
+        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Down]);
+        assert_eq!(press(&mut app, &[KeyCode::Enter]), Action::SaveSettings);
+        assert_eq!(app.settings.sort, Column::Name);
+        assert_eq!(names(&app), ["b", "a"]);
+        assert_eq!(app.selected().unwrap().name, "a", "still selected");
+    }
+
+    #[test]
+    fn new_agent_defaults_to_sonnet_in_plan_mode_and_needs_a_prompt() {
+        let mut app = alpha();
+        let folder = PathBuf::from(&app.sessions[0].cwd);
+        press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
+        assert!(app.takes_tabs());
+        let start = [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Enter];
+        assert_eq!(press(&mut app, &start), Action::None);
+        line_of(&render(&mut app), "Type a prompt first.");
+        type_in(&mut app, "quit?");
+        press(&mut app, &[KeyCode::Enter]);
+        app.paste("two");
+        assert_eq!(
+            press(&mut app, &start),
+            Action::Launch(Launch {
+                folder,
+                model: "sonnet",
+                mode: "plan",
+                prompt: "quit?\ntwo".into(),
+            })
+        );
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn new_agent_can_start_in_auto_mode() {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
+        type_in(&mut app, "go");
+        let pick_auto = [
+            KeyCode::Tab,
+            KeyCode::Tab,
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Enter,
+        ];
+        press(&mut app, &pick_auto);
+        assert!(matches!(
+            press(&mut app, &[KeyCode::Tab, KeyCode::Enter]),
+            Action::Launch(Launch { mode: "auto", .. })
+        ));
+    }
+
+    #[test]
+    fn new_agent_can_use_another_model() {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
+        type_in(&mut app, "go");
+        line_of(&render(&mut app), "Model: sonnet");
+        let pick_opus = [KeyCode::Tab, KeyCode::Enter, KeyCode::Up, KeyCode::Enter];
+        press(&mut app, &pick_opus);
+        assert!(matches!(
+            press(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]),
+            Action::Launch(Launch { model: "opus", .. })
+        ));
+    }
+
+    #[test]
+    fn a_started_agent_is_selected_when_it_appears() {
+        let mut app = App::default();
+        app.set_sessions(sessions(&[("a", "done")]));
+        app.select_id = Some("ab12".into());
+        app.set_sessions(sessions(&[("a", "done")]));
+        assert_eq!(app.selected().unwrap().name, "a");
+        let mut list = sessions(&[("a", "done"), ("z", "done")]);
+        list[1].id = Some("ab12".into());
+        app.set_sessions(list);
+        assert_eq!(app.selected().unwrap().name, "z");
+        assert!(app.select_id.is_none());
+    }
+
+    #[test]
+    fn handoff_is_for_background_sessions() {
+        let mut app = alpha();
+        let folder = PathBuf::from(&app.sessions[0].cwd);
+        let name = format!("cat-new-{}.md", std::process::id());
+        press(&mut app, &[KeyCode::Char('h')]);
+        press(&mut app, &[KeyCode::Backspace; 10]);
+        type_in(&mut app, &name);
+        assert!(matches!(
+            press(&mut app, &[KeyCode::Enter]),
+            Action::Handoff(s, path) if s.name == "alpha" && path == folder.join(&name)
+        ));
+        app.sessions[0].interactive = true;
+        press(&mut app, &[KeyCode::Char('h')]);
+        assert!(app.popup.is_none() && app.message.is_some());
+    }
+
+    #[test]
+    fn rename_starts_from_the_current_name() {
+        let mut app = alpha();
+        let renamed_to = |action| match action {
+            Action::Rename(session, name) if session.name == "alpha" => name,
+            other => panic!("{other:?}"),
+        };
+        press(&mut app, &[KeyCode::Char('r')]);
+        type_in(&mut app, " two");
+        assert_eq!(
+            renamed_to(press(&mut app, &[KeyCode::Enter])).as_deref(),
+            Some("alpha two")
+        );
+        assert!(app.popup.is_none());
+
+        for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            press(&mut app, &[KeyCode::Char('r')]);
+            let action = app.on_key(KeyEvent::new(KeyCode::Enter, modifiers));
+            assert_eq!(renamed_to(action), None, "{modifiers:?}");
+        }
+        press(&mut app, &[KeyCode::Char('r')]);
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert_eq!(
+            renamed_to(press(&mut app, &[KeyCode::Enter])),
+            None,
+            "empty"
+        );
+    }
+
+    #[test]
+    fn quota_sits_in_the_bottom_right_corner() {
+        let mut app = alpha();
+        app.quota = Some(quota::sample(81, 72_000_000));
+        let buffer = render(&mut app);
+        let (y, line) = line_of(&buffer, "81%");
+        assert_eq!(y, buffer.area.height - 1);
+        assert!(line.trim_end().chars().count() > 90, "{line:?}");
+        app.now = 72_000_000;
+        assert!(
+            !lines(&render(&mut app)).join("").contains("81%"),
+            "has reset"
+        );
+    }
+
+    #[test]
+    fn a_result_waits_for_the_open_popup() {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char('?')]);
+        app.show("Peek", "All is well".into());
+        assert!(!lines(&render(&mut app)).join("").contains("All is well"));
+        press(&mut app, &[KeyCode::Esc]);
+        line_of(&render(&mut app), "All is well");
+    }
+
+    #[test]
+    fn long_text_scrolls_to_its_end_and_no_further() {
+        let mut app = alpha();
+        let body: Vec<String> = (0..50).map(|n| format!("line {n}.")).collect();
+        app.show("Peek", body.join("\n"));
+        render(&mut app);
+        press(&mut app, &[KeyCode::PageDown; 9]);
+        line_of(&render(&mut app), "line 49.");
+        press(&mut app, &[KeyCode::Up]);
+        assert!(!lines(&render(&mut app)).join("").contains("line 49."));
+    }
+
+    #[test]
+    fn clicks_are_ignored_while_a_popup_is_open() {
+        let mut app = alpha();
+        let (row, _) = line_of(&render(&mut app), "alpha");
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 5,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(app.on_mouse(click));
+        press(&mut app, &[KeyCode::Char('?')]);
+        assert!(!app.on_mouse(click));
     }
 }
