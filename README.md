@@ -8,7 +8,7 @@ and memory for each session's process tree. Open a session from the list; leavin
 Needs `claude` on your `PATH`.
 
 ```sh
-cargo run --release
+cargo build --release
 cargo install --path .   # then: claude-agent-tui
 ```
 
