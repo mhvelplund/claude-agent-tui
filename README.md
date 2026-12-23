@@ -24,11 +24,12 @@ cargo install --path .   # then: claude-agent-tui
 | `p`                             | peek: a summary and progress estimate                    |
 | `s`                             | `claude stop` the selected background session            |
 | `x` / `Del`                     | `claude rm` it, immediately and without asking           |
-| `,` / `Ctrl+,`                  | settings: columns and sorting                            |
+| `,` / `Ctrl+,` / `AltGr+,`      | settings: columns and sorting                            |
 | `?`                             | show the keys                                            |
 | `q` / `Esc` / `Ctrl+C`          | quit the dashboard                                       |
 
-In a popup, `Esc` closes it. Windows Terminal and VS Code open their own settings with `Ctrl+,`, so use plain `,` there.
+In a popup, `Esc` closes it. Windows Terminal and VS Code open their own settings with `Ctrl+,`, so use `,` or
+`AltGr+,` there.
 
 Inside a background session, `Ctrl+Z` detaches and returns to the dashboard. The agent keeps running. `←` on an empty
 prompt and `/exit` also detach, but go to Claude's own agent view first; quit that to get back.

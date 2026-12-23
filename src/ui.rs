@@ -91,6 +91,7 @@ impl App {
             return action;
         }
         match key.code {
+            // With any modifier: terminals differ in how they report Ctrl and AltGr.
             KeyCode::Char(',') => {
                 self.popup = Some(Popup::Settings(SettingsPage::new(&self.settings)))
             }
@@ -597,10 +598,20 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_comma_also_opens_settings() {
-        let mut app = alpha();
-        app.on_key(KeyEvent::new(KeyCode::Char(','), KeyModifiers::CONTROL));
-        assert!(matches!(app.popup, Some(Popup::Settings(_))));
+    fn comma_opens_settings_with_ctrl_altgr_or_nothing() {
+        for modifiers in [
+            KeyModifiers::NONE,
+            KeyModifiers::CONTROL,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyModifiers::ALT,
+        ] {
+            let mut app = alpha();
+            app.on_key(KeyEvent::new(KeyCode::Char(','), modifiers));
+            assert!(
+                matches!(app.popup, Some(Popup::Settings(_))),
+                "{modifiers:?}"
+            );
+        }
     }
 
     #[test]

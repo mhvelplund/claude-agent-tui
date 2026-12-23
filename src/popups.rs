@@ -44,10 +44,10 @@ pub const KEYS: [(&str, &str, &str); 11] = [
     (
         "x / Del",
         "x remove",
-        "Remove the selected background session, immediately and without asking.",
+        "Remove the selected background session, without asking first.",
     ),
     (
-        ", / Ctrl+,",
+        ", / Ctrl+, / AltGr+,",
         ", settings",
         "Choose which columns to show and how to sort.",
     ),
