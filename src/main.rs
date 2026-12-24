@@ -2,6 +2,7 @@
 
 mod agents;
 mod columns;
+mod fire;
 mod form;
 mod handoff;
 mod open;
@@ -34,7 +35,7 @@ use ratatui::{
     DefaultTerminal,
     crossterm::{
         event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind},
-        execute,
+        execute, style,
         terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
 };
@@ -115,6 +116,7 @@ fn now() -> i64 {
 fn run(terminal: &mut DefaultTerminal, snapshots: &Receiver<Snapshot>) -> Result<()> {
     let mut app = App::default();
     app.settings = Settings::load();
+    app.true_color = true_color();
     let mut work = Work::new();
     work.watch_quota();
     let mut input = Input::default();
@@ -177,7 +179,7 @@ impl Input {
     /// Waits briefly for input, then handles all there is up to the first action. A
     /// redraw per event would make long pastes crawl.
     fn act(&mut self, app: &mut App) -> Result<Action> {
-        let mut patience = Duration::from_millis(200);
+        let mut patience = app.patience(now());
         while let Some(event) = self.read(patience)? {
             patience = Duration::ZERO;
             let action = match event {
@@ -485,6 +487,12 @@ fn manage_selected(app: &mut App, verb: &str) {
             open::capture(&args, None, "").map_or_else(|e| e, |said| open::one_line(&said))
         }
     });
+}
+
+/// Whether the terminal shows 24-bit colors. Under `NO_COLOR` crossterm sends none.
+fn true_color() -> bool {
+    let unwanted = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    style::available_color_count() == u16::MAX && !unwanted
 }
 
 /// Mouse events and, where pastes come as one event, those too.
