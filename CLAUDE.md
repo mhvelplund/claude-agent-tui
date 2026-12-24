@@ -37,7 +37,7 @@ Decisions are kept in pure functions so they can be tested without a terminal or
 - `claude -p` runs are listed as interactive sessions while they run. Peeks and quota checks are named `agents::HELPER_NAME` so `build` can drop them.
 - AltGr arrives as Ctrl+Alt on Windows, and a paste as separate key presses: use `form::typed` for text, and keep handling all waiting input before a redraw.
 - Interactive sessions have no job file, and the CLI lists them only while they run. That is why `Tracker` remembers them for the life of the dashboard.
-- The fire (`fire.rs`) is painted over the finished dashboard, before any popup, so popups stay flat black. It skips bold, colored and reversed cells, so give text that must stand out one of those styles; plain and dim text gets a tint.
+- The fire (`fire.rs`) is painted over the finished dashboard, before any popup, so popups stay flat black. It skips bold, colored and reversed cells, so give text that must stand out one of those styles; plain and dim text gets a tint. Sparks (`$`) also keep two cells away from any text.
 - `ui::blacken` runs last in `App::draw` and turns `Color::Reset` into fixed grey on black, so buffers in tests never hold `Reset`. The fire needs `Reset` to recognize plain cells, so it must run before.
 - `Status` variant order is the default row sort order.
 - Terminal handoff order matters: disable mouse capture (`capture_input`) before raw mode (disabling capture restores a saved console mode), and drain queued input after the child exits.

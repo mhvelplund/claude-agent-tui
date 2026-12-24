@@ -3,7 +3,7 @@
 use std::{f32::consts::TAU, time::Duration};
 
 use ratatui::{
-    buffer::Buffer,
+    buffer::{Buffer, Cell},
     layout::Rect,
     style::{Color, Modifier},
     text::Span,
@@ -24,12 +24,37 @@ const BRIGHTNESS: f32 = 1.44;
 const COLDEST: [f32; 3] = [18.0, 2.0, 0.0];
 const HOTTEST: [f32; 3] = [52.0, 8.0, 0.0];
 
+/// Edit this for more or fewer sparks: how many there are at a time for every 100 columns.
+/// 0 turns them off.
+const SPARKS: f32 = 14.0;
+
+/// What a spark looks like.
+const SPARK: &str = "$";
+
+/// A new spark's color, before `BRIGHTNESS`. It fades into the fire as it rises.
+const SPARK_COLOR: [f32; 3] = [110.0, 42.0, 6.0];
+
+/// Lines a spark rises in a step.
+const SPARK_SPEED: f32 = 0.4;
+
 /// Few levels mean few changed cells to send to the terminal.
 const LEVELS: f32 = 16.0;
 
 /// Waves of heat along the bottom: how they vary per column and per step. Together they
 /// make separate tongues that wander and change height.
 const GUSTS: [(f32, f32); 3] = [(0.13, 0.05), (0.29, -0.08), (0.053, 0.031)];
+
+/// A bit of burning money.
+struct Spark {
+    /// Column, and lines up from the bottom.
+    x: f32,
+    height: f32,
+    speed: f32,
+    /// Where it has faded out.
+    top: f32,
+    /// From 0 to 1; it flickers.
+    glow: f32,
+}
 
 pub struct Fire {
     width: usize,
@@ -40,6 +65,7 @@ pub struct Fire {
     random: u32,
     /// Where each of the gusts is in its wave.
     gusts: [f32; 3],
+    sparks: Vec<Spark>,
     stepped: Option<i64>,
 }
 
@@ -51,6 +77,7 @@ impl Default for Fire {
             heat: Vec::new(),
             random: 0x9e37_79b9,
             gusts: [0.0; 3],
+            sparks: Vec::new(),
             stepped: None,
         }
     }
@@ -63,6 +90,7 @@ impl Fire {
         if (width, rows) != (self.width, self.rows) {
             (self.width, self.rows) = (width, rows);
             self.heat = vec![0.0; width * rows];
+            self.sparks.clear();
             self.stepped = None;
             // A different fire every time. Xorshift can't start from 0.
             self.random = (self.random ^ now as u32).max(1);
@@ -71,6 +99,7 @@ impl Fire {
         if self.due_in(now).is_zero() {
             self.stepped = Some(now);
             self.step();
+            self.step_sparks();
         }
     }
 
@@ -106,6 +135,72 @@ impl Fire {
         }
     }
 
+    fn step_sparks(&mut self) {
+        let lines = (self.rows / 2) as f32;
+        if self.heat.is_empty() {
+            return;
+        }
+        let mut sparks = std::mem::take(&mut self.sparks);
+        for spark in &mut sparks {
+            spark.height += spark.speed;
+            spark.x += (self.random() - 0.5) * 0.8;
+            let left = 1.0 - spark.height / spark.top;
+            spark.glow = left * (0.75 + 0.25 * self.random());
+        }
+        sparks.retain(|spark| spark.height < spark.top);
+        // As many new ones as burn out in a step. On average they get 0.7 of the way up.
+        let lifetime = 0.7 * lines / SPARK_SPEED;
+        let mut due = SPARKS * self.width as f32 / 100.0 / lifetime;
+        while self.random() < due {
+            due -= 1.0;
+            sparks.push(Spark {
+                x: self.random() * self.width as f32,
+                height: 0.0,
+                speed: SPARK_SPEED * (0.7 + 0.6 * self.random()),
+                top: lines * (0.4 + 0.6 * self.random()),
+                glow: 1.0,
+            });
+        }
+        self.sparks = sparks;
+    }
+
+    /// Goes before the flames, which then leave these cells alone.
+    fn paint_sparks(&self, buffer: &mut Buffer) {
+        let lines = self.rows / 2;
+        for spark in &self.sparks {
+            let up = spark.height as usize;
+            if spark.x < 0.0 || spark.x as usize >= self.width || up >= lines {
+                continue;
+            }
+            let (x, y) = (spark.x as usize, lines - 1 - up);
+            // Not close to text, where it could be taken for a part of it.
+            let line = &buffer.content[y * self.width..][..self.width];
+            let around = &line[x.saturating_sub(2)..(x + 3).min(self.width)];
+            if !around
+                .iter()
+                .all(|cell| cell.symbol() == " " && plain(cell))
+            {
+                continue;
+            }
+            let heat = |row: usize| self.heat[row * self.width + x];
+            let behind = color((heat(2 * y) + heat(2 * y + 1)) / 2.0);
+            let [r, g, b] = match behind {
+                Some(Color::Rgb(r, g, b)) => [r, g, b].map(f32::from),
+                _ => [0.0; 3],
+            };
+            let mix = |new: f32, old: f32| (old + (BRIGHTNESS * new - old) * spark.glow) as u8;
+            let cell = &mut buffer.content[y * self.width + x];
+            cell.set_symbol(SPARK);
+            cell.modifier = Modifier::empty();
+            cell.fg = Color::Rgb(
+                mix(SPARK_COLOR[0], r),
+                mix(SPARK_COLOR[1], g),
+                mix(SPARK_COLOR[2], b),
+            );
+            cell.bg = behind.unwrap_or(Color::Reset);
+        }
+    }
+
     /// From 0 up to 1 (xorshift).
     fn random(&mut self) -> f32 {
         self.random ^= self.random << 13;
@@ -130,6 +225,7 @@ impl Fire {
         if (self.width, self.rows) != (area.width.into(), usize::from(area.height) * 2) {
             return;
         }
+        self.paint_sparks(buffer);
         for y in 0..self.rows / 2 {
             let mut x = 0;
             while x < self.width {
@@ -139,11 +235,7 @@ impl Fire {
                 let cell = &mut buffer.content[at];
                 // The second cell of a wide character is never drawn.
                 x += Span::raw(cell.symbol()).width().max(1);
-                if cell
-                    .modifier
-                    .intersects(Modifier::BOLD | Modifier::REVERSED)
-                    || (cell.fg, cell.bg) != (Color::Reset, Color::Reset)
-                {
+                if !plain(cell) {
                     continue;
                 }
                 if cell.symbol() != " " {
@@ -165,6 +257,14 @@ impl Fire {
             }
         }
     }
+}
+
+/// Whether a cell may burn: not bold, colored or highlighted.
+fn plain(cell: &Cell) -> bool {
+    !cell
+        .modifier
+        .intersects(Modifier::BOLD | Modifier::REVERSED)
+        && (cell.fg, cell.bg) == (Color::Reset, Color::Reset)
 }
 
 /// `None` leaves the background as it is.
@@ -189,10 +289,11 @@ mod tests {
         fire
     }
 
-    /// Everything at full heat.
+    /// Everything at full heat, without sparks.
     fn blazing(width: u16, height: u16) -> Fire {
         let mut fire = burnt(width, height);
         fire.heat.fill(1.0);
+        fire.sparks.clear();
         fire
     }
 
@@ -242,6 +343,50 @@ mod tests {
             let reached = total / FRAMES as f32;
             assert!((reached - REACH).abs() < 0.07, "{height}: {reached}");
         }
+    }
+
+    #[test]
+    fn sparks_rise_from_the_bottom_and_fade_out() {
+        let area = Rect::new(0, 0, 100, 32);
+        let mut fire = burnt(100, 32);
+        let mut total = 0;
+        for i in 200..500 {
+            let before: Vec<f32> = fire.sparks.iter().map(|s| s.height).collect();
+            fire.advance(area, i * 100);
+            total += fire.sparks.len();
+            assert!(fire.sparks.iter().all(|s| (0.0..=1.0).contains(&s.glow)));
+            // New ones start at the bottom, and none ever sinks.
+            let fresh = fire.sparks.iter().filter(|s| s.height == 0.0).count();
+            assert!(fire.sparks.len() <= before.len() + fresh);
+            let high = |s: &&Spark| s.height > 0.8 * s.top;
+            assert!(fire.sparks.iter().filter(high).all(|s| s.glow <= 0.2));
+        }
+        let average = total as f32 / 300.0;
+        assert!((average - SPARKS).abs() <= 0.4 * SPARKS, "{average}");
+    }
+
+    #[test]
+    fn sparks_stay_clear_of_text() {
+        let area = Rect::new(0, 0, 11, 1);
+        let mut fire = blazing(11, 1);
+        let spark = |x| Spark {
+            x,
+            height: 0.0,
+            speed: 0.4,
+            top: 1.0,
+            glow: 1.0,
+        };
+        fire.sparks = [1.0, 2.0, 3.0, 8.0, -0.5, 11.0].map(spark).into();
+        let mut buffer = Buffer::with_lines(["a          "]);
+        assert_eq!(buffer.area, area);
+        fire.paint(&mut buffer);
+        let line: String = buffer.content.iter().map(Cell::symbol).collect();
+        assert_eq!(line, "a▀▀$▀▀▀▀$▀▀");
+        let (Color::Rgb(spark, ..), Color::Rgb(flame, ..)) = (buffer[(3, 0)].fg, buffer[(3, 0)].bg)
+        else {
+            panic!("not colored")
+        };
+        assert!(spark > flame);
     }
 
     #[test]

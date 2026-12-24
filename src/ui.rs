@@ -798,7 +798,10 @@ mod tests {
                     .any(|c| matches!(c.bg, Color::Rgb(..)))
             );
             let burning = lines(&buffer);
-            let burning: Vec<_> = burning.iter().map(|l| l.replace(['▀', '▄'], " ")).collect();
+            let burning: Vec<_> = burning
+                .iter()
+                .map(|l| l.replace(['▀', '▄', '$'], " "))
+                .collect();
             assert_eq!(burning, plain, "{keys}");
         }
     }

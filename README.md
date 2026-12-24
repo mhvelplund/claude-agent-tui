@@ -99,6 +99,8 @@ needs a terminal with 24-bit True Color, and is off if `NO_COLOR` is set.
 The dashboard's background is always black, with or without the fire and whatever the terminal's theme, and popups
 cover the fire. Only the terminal's own margin around the text keeps the theme's color.
 
+Now and then a `$` rises from the flames and fades out: money burning.
+
 The flames are half-block characters, so they end up in text you copy off the screen. While the fire is on, the screen is
 redrawn ten times a second rather than five; over a slow SSH connection, turn it off.
 
