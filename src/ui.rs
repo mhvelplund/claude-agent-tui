@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
+    time::Duration,
 };
 
 use jiff::tz::TimeZone;
@@ -18,6 +19,7 @@ use ratatui::{
 use crate::{
     agents::Session,
     columns,
+    fire::Fire,
     form::typed,
     open::Launch,
     popups::{self, KEYS, Popup, Reply, SettingsPage},
@@ -42,6 +44,9 @@ pub struct App {
     waiting: VecDeque<Popup>,
     /// Milliseconds since the epoch, for running times.
     pub now: i64,
+    /// Whether the terminal can show the fire.
+    pub true_color: bool,
+    fire: Fire,
     table: TableState,
     /// Where the rows were last drawn, for mouse hit-testing.
     rows: Rect,
@@ -111,6 +116,13 @@ impl App {
                 Some('j') => self.move_by(1),
                 Some('s') => return Action::Manage("stop"),
                 Some('x') => return Action::Manage("rm"),
+                Some('c') if self.true_color => {
+                    self.settings.fire = !self.settings.fire;
+                    return Action::SaveSettings;
+                }
+                Some('c') => {
+                    self.message = Some("The fire needs a terminal with 24-bit True Color.".into());
+                }
                 Some('?') => self.popup = Some(Popup::help()),
                 Some('n') => self.popup = Some(popups::new_agent(self.selected())),
                 Some('h') => match self.selected() {
@@ -157,6 +169,20 @@ impl App {
             _ => {}
         }
         false
+    }
+
+    fn burning(&self) -> bool {
+        self.true_color && self.settings.fire
+    }
+
+    /// How long to wait for input before drawing again.
+    pub fn patience(&self, now: i64) -> Duration {
+        let idle = Duration::from_millis(200);
+        if self.burning() {
+            idle.min(self.fire.due_in(now))
+        } else {
+            idle
+        }
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -305,6 +331,10 @@ impl App {
         }
         if let Some(popup) = &mut self.popup {
             popup.draw(frame, &self.settings);
+        }
+        if self.burning() {
+            self.fire.advance(frame.area(), self.now);
+            self.fire.paint(frame.buffer_mut());
         }
     }
 }
@@ -610,6 +640,7 @@ mod tests {
         for key in ['?', ',', 'n', 'h', 'r'] {
             for (width, height) in [(1, 1), (10, 3), (30, 8), (200, 60)] {
                 let mut app = alpha();
+                app.true_color = true;
                 press(&mut app, &[KeyCode::Char(key)]);
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 terminal.draw(|f| app.draw(f)).unwrap();
@@ -641,6 +672,62 @@ mod tests {
                 matches!(app.popup, Some(Popup::Settings(_))),
                 "{modifiers:?}"
             );
+        }
+    }
+
+    #[test]
+    fn c_turns_the_fire_on_and_off() {
+        let mut app = alpha();
+        app.true_color = true;
+        assert!(app.burning());
+        assert_eq!(press(&mut app, &[KeyCode::Char('c')]), Action::SaveSettings);
+        assert!(!app.burning());
+        assert_eq!(app.patience(0), Duration::from_millis(200));
+        assert_eq!(press(&mut app, &[KeyCode::Char('c')]), Action::SaveSettings);
+        assert!(app.burning());
+        // In a text box it is a letter.
+        press(&mut app, &[KeyCode::Char('r'), KeyCode::Char('c')]);
+        assert!(app.burning());
+    }
+
+    #[test]
+    fn without_true_color_there_is_no_fire() {
+        let mut app = alpha();
+        assert_eq!(press(&mut app, &[KeyCode::Char('c')]), Action::None);
+        assert!(app.settings.fire, "the setting is kept");
+        assert!(app.message.as_ref().unwrap().contains("True Color"));
+        let buffer = render(&mut app);
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|c| !matches!(c.bg, Color::Rgb(..)))
+        );
+    }
+
+    #[test]
+    fn fire_leaves_the_text_alone() {
+        for keys in ["", "?", ",", "n", "r"] {
+            let mut app = alpha();
+            for key in keys.chars() {
+                press(&mut app, &[KeyCode::Char(key)]);
+            }
+            let plain = lines(&render(&mut app));
+            app.true_color = true;
+            for i in 0..50 {
+                app.now = i * 100;
+                render(&mut app);
+            }
+            let buffer = render(&mut app);
+            assert!(
+                buffer
+                    .content
+                    .iter()
+                    .any(|c| matches!(c.bg, Color::Rgb(..)))
+            );
+            let burning = lines(&buffer);
+            let burning: Vec<_> = burning.iter().map(|l| l.replace(['▀', '▄'], " ")).collect();
+            assert_eq!(burning, plain, "{keys}");
         }
     }
 

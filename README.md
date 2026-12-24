@@ -35,6 +35,7 @@ cargo install --path .   # then: claude-agent-tui
 | `s`                             | `claude stop` the selected background session            |
 | `x` / `Del`                     | `claude rm` it, immediately and without asking           |
 | `,` / `Ctrl+,` / `AltGr+,`      | settings: columns and sorting                            |
+| `c`                             | turn the fire in the background on or off                |
 | `?`                             | show the keys                                            |
 | `q` / `Esc` / `Ctrl+C`          | quit the dashboard                                       |
 
@@ -87,6 +88,16 @@ session keeps running.
 `,` picks the visible columns, the column to sort by (it can be hidden) and the order. Missing values sort last.
 Settings are saved in `claude-agent-tui/settings.json` in your user config folder (`%APPDATA%` on Windows, `~/.config`
 on Linux, `~/Library/Application Support` on macOS).
+
+The file also remembers whether the fire is on.
+
+## Fire
+
+A dim fire burns in the lower part of the screen, behind plain text and in empty space. `c` turns it off or on. It needs
+a terminal with 24-bit True Color, and is off if `NO_COLOR` is set. The colors are meant for a dark background.
+
+The flames are half-block characters, so they end up in text you copy off the screen. While the fire is on, the screen is
+redrawn ten times a second rather than five; over a slow SSH connection, turn it off.
 
 ## Status
 

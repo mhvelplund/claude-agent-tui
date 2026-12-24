@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Keys, the hint in the footer (if it has room there) and what the help popup says.
-pub const KEYS: [(&str, &str, &str); 12] = [
+pub const KEYS: [(&str, &str, &str); 13] = [
     ("↑ ↓ / j k / wheel", "", "Select a session."),
     ("Enter / click", "enter open", "Open the session."),
     (
@@ -56,6 +56,7 @@ pub const KEYS: [(&str, &str, &str); 12] = [
         ", settings",
         "Choose which columns to show and how to sort.",
     ),
+    ("c", "", "Turn the fire in the background on or off."),
     ("?", "? help", "Show this list."),
     (
         "q / Esc / Ctrl+C",

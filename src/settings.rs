@@ -22,6 +22,8 @@ pub struct Settings {
     hidden: Vec<Column>,
     pub sort: Column,
     pub order: Order,
+    /// The fire in the background.
+    pub fire: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +32,7 @@ impl Default for Settings {
             hidden: Vec::new(),
             sort: Column::Status,
             order: Order::Ascending,
+            fire: true,
         }
     }
 }
@@ -97,6 +100,7 @@ mod tests {
         let mut settings = Settings {
             sort: Column::Cpu,
             order: Order::Descending,
+            fire: false,
             ..Settings::default()
         };
         settings.toggle(Column::Model);
@@ -107,6 +111,7 @@ mod tests {
 
     #[test]
     fn broken_or_partial_files_fall_back_to_defaults() {
+        assert!(Settings::parse("{}").fire);
         for text in ["", "{oops", r#"{"sort":"no-such-column"}"#, "{}"] {
             assert_eq!(Settings::parse(text), Settings::default(), "{text}");
         }
