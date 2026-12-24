@@ -333,12 +333,13 @@ impl App {
         if let Some(quota) = quota {
             frame.render_widget(quota, quota_area);
         }
-        if let Some(popup) = &mut self.popup {
-            popup.draw(frame, &self.settings);
-        }
         if self.burning() {
             self.fire.advance(frame.area(), self.now);
             self.fire.paint(frame.buffer_mut());
+        }
+        // After the fire, so popups cover it.
+        if let Some(popup) = &mut self.popup {
+            popup.draw(frame, &self.settings);
         }
         blacken(frame.buffer_mut());
     }
@@ -741,6 +742,38 @@ mod tests {
             let themed = |c: &Cell| c.fg == Color::Reset || c.bg == Color::Reset;
             assert!(!buffer.content.iter().any(themed));
             assert_eq!(buffer[(99, 3)].bg, BLACK);
+        }
+    }
+
+    #[test]
+    fn popups_cover_the_fire() {
+        for key in ['?', ',', 'n', 'r'] {
+            let mut app = alpha();
+            app.true_color = true;
+            let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+            for i in 0..100 {
+                app.now = i * 100;
+                terminal.draw(|f| app.draw(f)).unwrap();
+            }
+            press(&mut app, &[KeyCode::Char(key)]);
+            terminal.draw(|f| app.draw(f)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let at = |corner: &str| {
+                let found = buffer.content.iter().position(|c| c.symbol() == corner);
+                buffer.pos_of(found.unwrap())
+            };
+            let ((left, top), (right, bottom)) = (at("┌"), at("┘"));
+            for y in top..=bottom {
+                for x in left..=right {
+                    assert_eq!(buffer[(x, y)].bg, BLACK, "{key} at {x}, {y}");
+                }
+            }
+            assert!(
+                buffer
+                    .content
+                    .iter()
+                    .any(|c| matches!(c.bg, Color::Rgb(..)))
+            );
         }
     }
 

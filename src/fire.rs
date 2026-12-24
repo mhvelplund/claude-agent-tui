@@ -1,4 +1,4 @@
-//! A dim fire behind the text, painted over the finished frame.
+//! A dim fire behind the text, painted over the finished dashboard.
 
 use std::{f32::consts::TAU, time::Duration};
 
