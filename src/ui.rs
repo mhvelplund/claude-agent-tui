@@ -9,9 +9,10 @@ use std::{
 use jiff::tz::TimeZone;
 use ratatui::{
     Frame,
+    buffer::Buffer,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
     layout::{Constraint, Layout, Position, Rect},
-    style::{Modifier, Style, Stylize},
+    style::{Color, Modifier, Style, Stylize},
     text::Line,
     widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap},
 };
@@ -27,6 +28,9 @@ use crate::{
     quota::Quota,
     settings::Settings,
 };
+
+const BLACK: Color = Color::Indexed(16);
+const TEXT: Color = Color::Indexed(252);
 
 #[derive(Default)]
 pub struct App {
@@ -336,12 +340,26 @@ impl App {
             self.fire.advance(frame.area(), self.now);
             self.fire.paint(frame.buffer_mut());
         }
+        blacken(frame.buffer_mut());
+    }
+}
+
+/// Replaces the terminal's default colors with light grey on black, whatever its theme.
+/// These two are in the fixed part of the 256-color palette, which themes leave alone.
+fn blacken(buffer: &mut Buffer) {
+    for cell in &mut buffer.content {
+        if cell.fg == Color::Reset {
+            cell.fg = TEXT;
+        }
+        if cell.bg == Color::Reset {
+            cell.bg = BLACK;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{Terminal, backend::TestBackend, buffer::Buffer, style::Color};
+    use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
     use crate::{
@@ -350,6 +368,7 @@ mod tests {
         quota,
         settings::Order,
     };
+    use ratatui::buffer::Cell;
 
     fn sessions(specs: &[(&str, &str)]) -> Vec<Session> {
         let agents: Vec<String> = specs
@@ -703,6 +722,26 @@ mod tests {
                 .iter()
                 .all(|c| !matches!(c.bg, Color::Rgb(..)))
         );
+    }
+
+    #[test]
+    fn the_background_is_black_whatever_the_theme() {
+        for (true_color, key) in [
+            (false, None),
+            (true, None),
+            (false, Some('?')),
+            (true, Some('?')),
+        ] {
+            let mut app = alpha();
+            app.true_color = true_color;
+            if let Some(key) = key {
+                press(&mut app, &[KeyCode::Char(key)]);
+            }
+            let buffer = render(&mut app);
+            let themed = |c: &Cell| c.fg == Color::Reset || c.bg == Color::Reset;
+            assert!(!buffer.content.iter().any(themed));
+            assert_eq!(buffer[(99, 3)].bg, BLACK);
+        }
     }
 
     #[test]

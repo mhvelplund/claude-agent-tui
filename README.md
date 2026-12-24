@@ -94,7 +94,10 @@ The file also remembers whether the fire is on.
 ## Fire
 
 A dim fire burns in the lower part of the screen, behind plain text and in empty space. `c` turns it off or on. It needs
-a terminal with 24-bit True Color, and is off if `NO_COLOR` is set. The colors are meant for a dark background.
+a terminal with 24-bit True Color, and is off if `NO_COLOR` is set.
+
+The dashboard's background is always black, with or without the fire and whatever the terminal's theme. Only the
+terminal's own margin around the text keeps the theme's color.
 
 The flames are half-block characters, so they end up in text you copy off the screen. While the fire is on, the screen is
 redrawn ten times a second rather than five; over a slow SSH connection, turn it off.
