@@ -1,0 +1,7 @@
+[tools]
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
+
+# For recording demos. asciinema has no Windows build, so record from WSL there.
+"github:asciinema/asciinema" = { version = "3.2.1", os = ["linux", "macos"] }
+"github:asciinema/agg" = { version = "1.9.0", os = ["linux", "macos"] }
+"conda:ffmpeg" = { version = "9.1.0", os = ["linux", "macos"] }
