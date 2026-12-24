@@ -12,15 +12,16 @@ use ratatui::{
 /// Time between steps of the animation.
 pub const STEP: Duration = Duration::from_millis(100);
 
-/// How far up the hottest flames get on average, as a share of the height.
-const REACH: f32 = 0.75;
+/// Edit this to make the flames taller or shorter: how far up the screen the tall ones
+/// get, as a share of its height.
+const REACH: f32 = 2.0 / 3.0;
 
 /// Edit this to make the fire brighter or dimmer; 1.0 is the plain colors below. From
 /// about 2 on, dim text gets hard to read, and a test fails.
-const BRIGHTNESS: f32 = 1.2;
+const BRIGHTNESS: f32 = 1.44;
 
 /// Red, green and blue at the tips and at the bottom, before `BRIGHTNESS`.
-const COLDEST: [f32; 3] = [8.0, 0.0, 0.0];
+const COLDEST: [f32; 3] = [18.0, 2.0, 0.0];
 const HOTTEST: [f32; 3] = [52.0, 8.0, 0.0];
 
 /// Few levels mean few changed cells to send to the terminal.
@@ -78,7 +79,8 @@ impl Fire {
         let Some(bottom) = self.heat.len().checked_sub(self.width) else {
             return;
         };
-        let loss = 1.0 / (REACH * self.rows as f32);
+        // What a tall flame has at the bottom, less what is too cold to see.
+        let loss = 0.77 / (REACH * self.rows as f32);
         for at in 0..bottom {
             let x = at % self.width;
             let below = at - x + self.width;
@@ -218,12 +220,27 @@ mod tests {
     }
 
     #[test]
-    fn flames_rise_from_the_bottom_and_die_before_the_top() {
-        for height in [12, 40, 100] {
-            let fire = burnt(120, height);
-            let quarter = fire.heat.len() / 4;
-            assert!(mean(&fire.heat[3 * quarter..]) > 0.3, "{height}");
-            assert!(mean(&fire.heat[..quarter]) < 0.03, "{height}");
+    fn tall_flames_get_as_far_as_reach_says() {
+        for height in [20, 32, 80] {
+            let area = Rect::new(0, 0, 120, height);
+            let mut fire = burnt(120, height);
+            assert!(mean(&fire.heat[fire.heat.len() * 3 / 4..]) > 0.3);
+            let mut total = 0.0;
+            const FRAMES: i64 = 120;
+            for i in 200..200 + FRAMES {
+                fire.advance(area, i * 100);
+                let mut tops: Vec<usize> = (0..fire.width)
+                    .map(|x| {
+                        let lit = |y: &usize| color(fire.heat[y * fire.width + x]).is_some();
+                        fire.rows - (0..fire.rows).find(lit).unwrap_or(fire.rows)
+                    })
+                    .collect();
+                tops.sort_unstable();
+                // Nine in ten columns are lower.
+                total += tops[fire.width * 9 / 10] as f32 / fire.rows as f32;
+            }
+            let reached = total / FRAMES as f32;
+            assert!((reached - REACH).abs() < 0.07, "{height}: {reached}");
         }
     }
 

@@ -93,8 +93,8 @@ The file also remembers whether the fire is on.
 
 ## Fire
 
-A dim fire burns in the lower part of the screen, behind plain text and in empty space. `c` turns it off or on. It needs
-a terminal with 24-bit True Color, and is off if `NO_COLOR` is set.
+A dim fire burns in the lower two thirds of the screen, behind plain text and in empty space. `c` turns it off or on. It
+needs a terminal with 24-bit True Color, and is off if `NO_COLOR` is set.
 
 The dashboard's background is always black, with or without the fire and whatever the terminal's theme. Only the
 terminal's own margin around the text keeps the theme's color.
