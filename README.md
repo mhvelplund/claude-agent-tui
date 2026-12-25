@@ -62,6 +62,18 @@ from the prompt, `Enter` adds a line to it, and `Tab` moves on to the model, the
 can't tell `Ctrl+Enter` from `Enter`; there, use `[ Start ]`. The effort
 is your Claude Code default. Claude refuses folders you haven't trusted yet; run `claude` there once first.
 
+VS Code's terminal is one of them. To make `Ctrl+Enter` work there, add this to its `keybindings.json`
+("Preferences: Open Keyboard Shortcuts (JSON)"):
+
+```json
+{
+  "key": "ctrl+enter",
+  "command": "workbench.action.terminal.sendSequence",
+  "args": { "text": "\n" },
+  "when": "terminalFocus"
+}
+```
+
 ## Handoff
 
 `h` asks where to save the document, then stops the session for good. A temporary copy of the session, with the whole
