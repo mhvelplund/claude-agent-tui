@@ -182,10 +182,13 @@ impl Input {
         let mut patience = app.patience(now());
         while let Some(event) = self.read(patience)? {
             patience = Duration::ZERO;
+            // The second press of a removal is timed from the first.
+            app.now = now();
             let action = match event {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if key.code == KeyCode::Tab && app.takes_tabs() && self.more_typed()? {
-                        app.paste("\t");
+                    let tab = key.code == KeyCode::Tab;
+                    if (tab || popups::submits(key)) && app.typing_prompt() && self.more_typed()? {
+                        app.paste(if tab { "\t" } else { "\n" });
                         continue;
                     }
                     app.on_key(key)
@@ -194,7 +197,7 @@ impl Input {
                     app.paste(&text);
                     Action::None
                 }
-                Event::Mouse(mouse) if app.on_mouse(mouse) => Action::Open,
+                Event::Mouse(mouse) => app.on_mouse(mouse),
                 _ => Action::None,
             };
             if action != Action::None {
@@ -215,8 +218,8 @@ impl Input {
         })
     }
 
-    /// Windows sends a paste as key presses. A tab with another press right behind it
-    /// is pasted text, not a move to the next field. Its own release doesn't count: some
+    /// Windows sends a paste as key presses. A tab or Ctrl+Enter (some consoles' pasted
+    /// line feed) with another press right behind it is pasted text, not a command. Its own release doesn't count: some
     /// terminals send that at the same moment.
     fn more_typed(&mut self) -> Result<bool> {
         while let Some(event) = self.read(Duration::ZERO)? {

@@ -1,12 +1,13 @@
-//! Input widgets for the popups: a text box and a dropdown.
+//! Input widgets: a text box, a dropdown and the clickable hints. Each remembers where
+//! it was last drawn, so a click can be matched to it.
 
 use std::ops::Range;
 
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Position, Rect},
-    style::{Modifier, Style},
+    layout::{Margin, Position, Rect},
+    style::{Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -23,6 +24,46 @@ pub fn typed(key: KeyEvent) -> Option<char> {
     }
 }
 
+/// A row of `a · b · c` hints. A click on one with a key stands for pressing that key.
+#[derive(Default)]
+pub struct Hints(Vec<(Rect, KeyEvent)>);
+
+impl Hints {
+    pub fn draw<'a>(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        parts: impl IntoIterator<Item = (Span<'a>, Option<KeyEvent>)>,
+    ) {
+        self.0.clear();
+        let mut spans: Vec<Span> = Vec::new();
+        let mut x = area.x;
+        for (span, key) in parts {
+            if !spans.is_empty() {
+                let gap = " · ".dim();
+                x = x.saturating_add(gap.width() as u16);
+                spans.push(gap);
+            }
+            let width = span.width() as u16;
+            if let Some(key) = key {
+                let hit = Rect::new(x, area.y, width, 1).intersection(area);
+                if !hit.is_empty() {
+                    self.0.push((hit, key));
+                }
+            }
+            x = x.saturating_add(width);
+            spans.push(span);
+        }
+        frame.render_widget(Line::from(spans), area);
+    }
+
+    /// The key of the hint at a screen position.
+    pub fn at(&self, at: Position) -> Option<KeyEvent> {
+        let hit = self.0.iter().find(|(area, _)| area.contains(at));
+        hit.map(|(_, key)| *key)
+    }
+}
+
 #[derive(Default)]
 pub struct TextBox {
     chars: Vec<char>,
@@ -31,6 +72,9 @@ pub struct TextBox {
     multiline: bool,
     /// As last drawn, so up and down can follow wrapped rows.
     width: usize,
+    /// Where it was last drawn, and the row at the top of that.
+    area: Rect,
+    first: usize,
 }
 
 impl TextBox {
@@ -149,14 +193,43 @@ impl TextBox {
         rows
     }
 
+    /// Puts the cursor where the box was clicked; false if the click missed it.
+    pub fn click(&mut self, at: Position) -> bool {
+        if !self.area.contains(at) {
+            return false;
+        }
+        let rows = self.rows();
+        let row = (self.first + usize::from(at.y - self.area.y)).min(rows.len() - 1);
+        let column = usize::from(at.x - self.area.x);
+        let end = self.row_end(row);
+        self.cursor = rows[row].start;
+        let mut width = 0;
+        while self.cursor < end {
+            width += char_width(self.chars[self.cursor]);
+            if width > column {
+                break;
+            }
+            self.cursor += 1;
+        }
+        true
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        self.area = area;
         if area.is_empty() {
             return;
         }
         // One column is kept free for the cursor after the last character.
         self.width = usize::from(area.width - 1).max(1);
         let (row, range) = self.here();
-        let first = (row + 1).saturating_sub(area.height.into());
+        // Scroll no further than it takes to show the cursor, so that text stays put
+        // under a click.
+        let height = usize::from(area.height);
+        let first = self
+            .first
+            .min(self.rows().len().saturating_sub(height))
+            .clamp((row + 1).saturating_sub(height), row);
+        self.first = first;
         let lines: Vec<Line> = self
             .rows()
             .into_iter()
@@ -187,6 +260,11 @@ pub struct Dropdown {
     pub selected: usize,
     /// The highlighted option while the list is open.
     open: Option<usize>,
+    /// Where the field and the open list were last drawn.
+    field: Rect,
+    list: Rect,
+    /// Options scrolled off the top of the list.
+    skip: usize,
 }
 
 impl Dropdown {
@@ -195,7 +273,32 @@ impl Dropdown {
             options,
             selected,
             open: None,
+            field: Rect::ZERO,
+            list: Rect::ZERO,
+            skip: 0,
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Returns whether the click was used. An open list uses every click: on an option
+    /// it chooses, anywhere else it closes.
+    pub fn click(&mut self, at: Position) -> bool {
+        if self.open.is_some() {
+            let inner = self.list.inner(Margin::new(1, 1));
+            if inner.contains(at) {
+                self.selected = self.skip + usize::from(at.y - inner.y);
+            }
+            self.open = None;
+            return true;
+        }
+        let hit = self.field.contains(at);
+        if hit {
+            self.open = Some(self.selected);
+        }
+        hit
     }
 
     /// Returns whether the key was used. An open list uses every key.
@@ -220,14 +323,17 @@ impl Dropdown {
         true
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         let style = if focused { FOCUSED } else { Style::new() };
         let text = Span::styled(format!(" {} ▾ ", self.options[self.selected]), style);
+        let width = (text.width() as u16).min(area.width);
+        self.field = Rect { width, ..area };
         frame.render_widget(text, area);
     }
 
     /// Draw this last: the open list covers what is around the field at `area`.
-    pub fn draw_list(&self, frame: &mut Frame, area: Rect) {
+    pub fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
+        self.list = Rect::ZERO;
         let Some(at) = self.open else {
             return;
         };
@@ -247,6 +353,7 @@ impl Dropdown {
             Line::styled(format!(" {option} "), style)
         });
         let skip = (at + 3).saturating_sub(height.into());
+        (self.list, self.skip) = (list, skip);
         frame.render_widget(Clear, list);
         frame.render_widget(
             Paragraph::new(lines.skip(skip).collect::<Vec<_>>()).block(Block::bordered()),

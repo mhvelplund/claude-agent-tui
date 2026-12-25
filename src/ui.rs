@@ -21,8 +21,8 @@ use crate::{
     agents::Session,
     columns,
     fire::Fire,
-    form::typed,
-    open::Launch,
+    form::{Hints, typed},
+    open::{self, Launch},
     popups::{self, KEYS, Popup, Reply, SettingsPage},
     procs::Usage,
     quota::Quota,
@@ -31,6 +31,8 @@ use crate::{
 
 const BLACK: Color = Color::Indexed(16);
 const TEXT: Color = Color::Indexed(252);
+/// How long after the first press a second one still removes, in milliseconds.
+const ARMED_FOR: i64 = 1000;
 
 #[derive(Default)]
 pub struct App {
@@ -54,6 +56,10 @@ pub struct App {
     table: TableState,
     /// Where the rows were last drawn, for mouse hit-testing.
     rows: Rect,
+    /// The clickable hints in the footer.
+    hints: Hints,
+    /// The session that a second press removes, and when the first one was.
+    armed: Option<(String, i64)>,
 }
 
 /// What a key asks the main loop to do.
@@ -79,30 +85,11 @@ impl App {
             return Action::Quit;
         }
         self.message = None;
+        let confirms = self.armed();
+        self.armed = None;
         if let Some(popup) = &mut self.popup {
-            let action = match popup.on_key(key, &mut self.settings) {
-                Reply::Stay => Action::None,
-                Reply::Do(action) => action,
-                Reply::Switch(next) => {
-                    self.popup = Some(next);
-                    Action::None
-                }
-                Reply::Close => {
-                    self.popup = self.waiting.pop_front();
-                    Action::None
-                }
-                Reply::Finish(action) => {
-                    self.popup = self.waiting.pop_front();
-                    action
-                }
-            };
-            if action == Action::SaveSettings {
-                let sessions = std::mem::take(&mut self.sessions);
-                let selected = self.table.selected().and_then(|at| sessions.get(at));
-                let selected = selected.map(|s| s.session_id.clone());
-                self.sort(sessions, selected);
-            }
-            return action;
+            let reply = popup.on_key(key, &mut self.settings);
+            return self.apply(reply);
         }
         match key.code {
             // With any modifier: terminals differ in how they report Ctrl and AltGr.
@@ -113,13 +100,13 @@ impl App {
             KeyCode::Up => self.move_by(-1),
             KeyCode::Down => self.move_by(1),
             KeyCode::Enter => return Action::Open,
-            KeyCode::Delete => return Action::Manage("rm"),
+            KeyCode::Delete => return self.remove(confirms),
             _ => match typed(key) {
                 Some('q') => return Action::Quit,
                 Some('k') => self.move_by(-1),
                 Some('j') => self.move_by(1),
                 Some('s') => return Action::Manage("stop"),
-                Some('x') => return Action::Manage("rm"),
+                Some('x') => return self.remove(confirms),
                 Some('c') if self.true_color => {
                     self.settings.fire = !self.settings.fire;
                     return Action::SaveSettings;
@@ -158,21 +145,81 @@ impl App {
         Action::None
     }
 
-    /// Returns whether the click opens a session.
-    pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
-        if self.popup.is_some() {
-            return false;
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> Action {
+        if let Some(popup) = &mut self.popup {
+            let reply = popup.on_mouse(mouse, &mut self.settings);
+            return self.apply(reply);
         }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.message = None;
-                return self.select_at(mouse.column, mouse.row);
+                let at = Position::new(mouse.column, mouse.row);
+                if let Some(key) = self.hints.at(at) {
+                    return self.on_key(key);
+                }
+                (self.message, self.armed) = (None, None);
+                if self.select_at(mouse.column, mouse.row) {
+                    return Action::Open;
+                }
             }
-            MouseEventKind::ScrollUp => self.move_by(-1),
-            MouseEventKind::ScrollDown => self.move_by(1),
+            MouseEventKind::ScrollUp => {
+                self.armed = None;
+                self.move_by(-1);
+            }
+            MouseEventKind::ScrollDown => {
+                self.armed = None;
+                self.move_by(1);
+            }
             _ => {}
         }
-        false
+        Action::None
+    }
+
+    /// Carries out what a popup asked for.
+    fn apply(&mut self, reply: Reply) -> Action {
+        let action = match reply {
+            Reply::Stay => Action::None,
+            Reply::Do(action) => action,
+            Reply::Switch(next) => {
+                self.popup = Some(*next);
+                Action::None
+            }
+            Reply::Close => {
+                self.popup = self.waiting.pop_front();
+                Action::None
+            }
+            Reply::Finish(action) => {
+                self.popup = self.waiting.pop_front();
+                action
+            }
+        };
+        if action == Action::SaveSettings {
+            let sessions = std::mem::take(&mut self.sessions);
+            let selected = self.table.selected().and_then(|at| sessions.get(at));
+            let selected = selected.map(|s| s.session_id.clone());
+            self.sort(sessions, selected);
+        }
+        action
+    }
+
+    /// Whether the selected session is armed for removal.
+    fn armed(&self) -> bool {
+        self.armed.as_ref().is_some_and(|(id, at)| {
+            self.now - at <= ARMED_FOR && self.selected().is_some_and(|s| s.session_id == *id)
+        })
+    }
+
+    /// Arms on the first press and removes on the second.
+    fn remove(&mut self, confirms: bool) -> Action {
+        let Some(session) = self.selected() else {
+            return Action::None;
+        };
+        // One that can't be removed says why at once.
+        let refused = matches!(open::manage(session, "rm"), open::Plan::Refuse(_));
+        if confirms || refused {
+            return Action::Manage("rm");
+        }
+        self.armed = Some((session.session_id.clone(), self.now));
+        Action::None
     }
 
     fn burning(&self) -> bool {
@@ -195,8 +242,8 @@ impl App {
         }
     }
 
-    pub fn takes_tabs(&self) -> bool {
-        self.popup.as_ref().is_some_and(Popup::takes_tabs)
+    pub fn typing_prompt(&self) -> bool {
+        self.popup.as_ref().is_some_and(Popup::typing_prompt)
     }
 
     /// Shows text now, or once the open popup closes.
@@ -303,14 +350,7 @@ impl App {
             )));
             details.push(Line::from(s.summary.as_deref().unwrap_or("")));
         }
-        let hint = match self.message.as_ref().or(self.progress.as_ref()) {
-            Some(message) => Line::from(message.as_str()).yellow(),
-            None => {
-                let hints = KEYS.map(|(_, hint, _)| hint);
-                let shown: Vec<_> = hints.into_iter().filter(|h| !h.is_empty()).collect();
-                Line::from(shown.join(" · ")).dim()
-            }
-        };
+
         let [detail_area, hint_area] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(footer_area);
         let details = Paragraph::new(details)
@@ -329,7 +369,7 @@ impl App {
             Constraint::Length(width),
         ])
         .areas(hint_area);
-        frame.render_widget(hint, hint_area);
+        self.draw_hints(frame, hint_area);
         if let Some(quota) = quota {
             frame.render_widget(quota, quota_area);
         }
@@ -342,6 +382,30 @@ impl App {
             popup.draw(frame, &self.settings);
         }
         blacken(frame.buffer_mut());
+    }
+
+    /// The key hints, or what is going on in their place. While a removal is armed
+    /// they stay, so that the second click has something to land on.
+    fn draw_hints(&mut self, frame: &mut Frame, area: Rect) {
+        let armed = self.armed();
+        let message = self.message.as_ref().or(self.progress.as_ref());
+        let parts: Vec<_> = match message {
+            Some(message) if !armed => vec![(message.as_str().yellow(), None)],
+            _ => KEYS
+                .iter()
+                .filter(|(_, hint, ..)| !hint.is_empty())
+                .map(|&(_, hint, code, _)| {
+                    let span = if armed && code == Some(KeyCode::Char('x')) {
+                        "x again to remove".yellow()
+                    } else {
+                        hint.dim()
+                    };
+                    let key = code.map(|code| KeyEvent::new(code, KeyModifiers::NONE));
+                    (span, key)
+                })
+                .collect(),
+        };
+        self.hints.draw(frame, area, parts);
     }
 }
 
@@ -629,8 +693,6 @@ mod tests {
         for (code, action) in [
             (KeyCode::Enter, Action::Open),
             (KeyCode::Char('s'), Action::Manage("stop")),
-            (KeyCode::Char('x'), Action::Manage("rm")),
-            (KeyCode::Delete, Action::Manage("rm")),
             (KeyCode::Char('q'), Action::Quit),
             (KeyCode::Esc, Action::Quit),
         ] {
@@ -813,7 +875,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
         let screen = lines(terminal.backend().buffer()).join("\n");
-        for (_, hint, description) in KEYS {
+        for (_, hint, _, description) in KEYS {
             assert!(screen.contains(description), "{description}");
             assert!(screen.contains(hint), "{hint}");
         }
@@ -845,7 +907,7 @@ mod tests {
         let mut app = alpha();
         let folder = PathBuf::from(&app.sessions[0].cwd);
         press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
-        assert!(app.takes_tabs());
+        assert!(app.typing_prompt());
         let start = [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Enter];
         assert_eq!(press(&mut app, &start), Action::None);
         line_of(&render(&mut app), "Type a prompt first.");
@@ -994,18 +1056,259 @@ mod tests {
         assert!(!lines(&render(&mut app)).join("").contains("line 49."));
     }
 
-    #[test]
-    fn clicks_are_ignored_while_a_popup_is_open() {
-        let mut app = alpha();
-        let (row, _) = line_of(&render(&mut app), "alpha");
-        let click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 5,
+    /// Big enough for every popup and the whole footer.
+    fn screen(app: &mut App) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The column and row where `text` starts on the screen.
+    fn find(app: &mut App, text: &str) -> (u16, u16) {
+        let (y, line) = line_of(&screen(app), text);
+        let x = line[..line.find(text).unwrap()].chars().count() as u16;
+        (x, y)
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) -> Action {
+        app.on_mouse(MouseEvent {
+            kind,
+            column,
             row,
             modifiers: KeyModifiers::NONE,
-        };
-        assert!(app.on_mouse(click));
+        })
+    }
+
+    fn click_at(app: &mut App, at: (u16, u16)) -> Action {
+        mouse(app, MouseEventKind::Down(MouseButton::Left), at)
+    }
+
+    fn click(app: &mut App, text: &str) -> Action {
+        let at = find(app, text);
+        click_at(app, at)
+    }
+
+    fn shows(app: &mut App, text: &str) -> bool {
+        lines(&screen(app)).join("\n").contains(text)
+    }
+
+    fn new_agent_form() -> App {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char('n'), KeyCode::Enter]);
+        app
+    }
+
+    #[test]
+    fn ctrl_enter_starts_the_agent_from_the_prompt() {
+        // Terminals without enhanced keyboard reporting send Ctrl+J.
+        for code in [KeyCode::Enter, KeyCode::Char('j')] {
+            let mut app = new_agent_form();
+            let ctrl = KeyEvent::new(code, KeyModifiers::CONTROL);
+            assert_eq!(app.on_key(ctrl), Action::None);
+            assert!(shows(&mut app, "Type a prompt first."));
+            type_in(&mut app, "go");
+            assert!(matches!(
+                app.on_key(ctrl),
+                Action::Launch(Launch { prompt, .. }) if prompt == "go"
+            ));
+            assert!(app.popup.is_none());
+        }
+    }
+
+    #[test]
+    fn removing_takes_two_presses_within_a_second() {
+        for (first, second) in [
+            (KeyCode::Char('x'), KeyCode::Char('x')),
+            (KeyCode::Delete, KeyCode::Char('x')),
+        ] {
+            let mut app = alpha();
+            assert_eq!(press(&mut app, &[first]), Action::None);
+            assert!(shows(&mut app, "x again to remove"));
+            app.now += 1000;
+            assert_eq!(press(&mut app, &[second]), Action::Manage("rm"));
+            assert!(shows(&mut app, "x remove"), "disarmed");
+        }
+    }
+
+    #[test]
+    fn an_armed_remove_expires_and_is_disarmed_by_anything_else() {
+        let x = [KeyCode::Char('x')];
+        let mut app = alpha();
+        press(&mut app, &x);
+        app.now += 1001;
+        assert!(!shows(&mut app, "x again to remove"));
+        assert_eq!(press(&mut app, &x), Action::None, "armed afresh");
+        press(&mut app, &[KeyCode::Down]);
+        assert_eq!(press(&mut app, &x), Action::None, "another key");
+        mouse(&mut app, MouseEventKind::ScrollDown, (0, 0));
+        assert_eq!(press(&mut app, &x), Action::None, "the wheel");
+        click_at(&mut app, (0, 0));
+        assert_eq!(press(&mut app, &x), Action::None, "a click elsewhere");
+        let mut list = sessions(&[("bravo", "done")]);
+        list[0].id = Some("cd34".into());
+        app.set_sessions(list);
+        assert!(!shows(&mut app, "x again to remove"));
+        assert_eq!(press(&mut app, &x), Action::None, "another session");
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_removed_is_refused_at_once() {
+        let mut app = alpha();
+        app.sessions[0].interactive = true;
+        assert_eq!(press(&mut app, &[KeyCode::Char('x')]), Action::Manage("rm"));
+    }
+
+    #[test]
+    fn footer_hints_can_be_clicked() {
+        let mut app = alpha();
+        assert_eq!(click(&mut app, "enter open"), Action::Open);
+        assert_eq!(click(&mut app, "s stop"), Action::Manage("stop"));
+        assert_eq!(click(&mut app, "q quit"), Action::Quit);
+        assert!(matches!(click(&mut app, "p peek"), Action::Peek(_)));
+        for hint in ["n new", "h handoff", "r rename", ", settings", "? help"] {
+            let mut app = alpha();
+            assert_eq!(click(&mut app, hint), Action::None);
+            assert!(app.popup.is_some(), "{hint}");
+        }
+        let (x, y) = find(&mut app, "s stop");
+        assert_eq!(click_at(&mut app, (x - 2, y)), Action::None, "between");
+    }
+
+    #[test]
+    fn remove_is_confirmed_by_clicking_again_even_with_a_message_up() {
+        let mut app = alpha();
+        assert_eq!(click(&mut app, "x remove"), Action::None);
+        app.message = Some("Something happened".into());
+        assert_eq!(click(&mut app, "x again to remove"), Action::Manage("rm"));
+    }
+
+    #[test]
+    fn the_start_button_can_be_clicked() {
+        let mut app = new_agent_form();
+        type_in(&mut app, "go");
+        assert!(matches!(click(&mut app, "[ Start ]"), Action::Launch(_)));
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn clicking_in_a_wrapped_scrolled_prompt_puts_the_cursor_there() {
+        let mut app = new_agent_form();
+        let rows: Vec<String> = (0..30).map(|n| format!("row{n}.")).collect();
+        app.paste(&rows.join("\n"));
+        let (x, y) = find(&mut app, "row29.");
+        click_at(&mut app, (x + 3, y - 1));
+        type_in(&mut app, "X");
+        assert!(shows(&mut app, "rowX28."));
+        // Past the end of a line.
+        click(&mut app, "row29.");
+        let (x, y) = find(&mut app, "row29.");
+        click_at(&mut app, (x + 40, y));
+        type_in(&mut app, "!");
+        assert!(shows(&mut app, "row29.!"));
+    }
+
+    #[test]
+    fn dropdowns_open_choose_and_close_by_mouse() {
+        let mut app = new_agent_form();
+        type_in(&mut app, "go");
+        click(&mut app, "sonnet");
+        click(&mut app, "opus");
+        assert!(shows(&mut app, "Model: opus"));
+        click(&mut app, "plan");
+        assert!(shows(&mut app, "auto"));
+        // Elsewhere only closes the list, even over the button.
+        click_at(&mut app, (0, 0));
+        assert!(!shows(&mut app, "auto"));
+        click(&mut app, "plan");
+        let at = find(&mut app, "auto");
+        mouse(&mut app, MouseEventKind::ScrollDown, at);
+        click(&mut app, "auto");
+        assert!(matches!(
+            click(&mut app, "ctrl+enter start"),
+            Action::Launch(Launch {
+                model: "opus",
+                mode: "auto",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn settings_can_be_clicked() {
+        let mut app = alpha();
+        press(&mut app, &[KeyCode::Char(',')]);
+        assert_eq!(click(&mut app, "[x] SUMMARY"), Action::SaveSettings);
+        assert!(!app.settings.shows(Column::Summary));
+        click(&mut app, "ascending");
+        assert_eq!(click(&mut app, "descending"), Action::SaveSettings);
+        assert_eq!(app.settings.order, Order::Descending);
+        assert_eq!(click(&mut app, "esc close"), Action::None);
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn popup_hints_can_be_clicked() {
+        let mut app = alpha();
         press(&mut app, &[KeyCode::Char('?')]);
-        assert!(!app.on_mouse(click));
+        click(&mut app, "esc close");
+        assert!(app.popup.is_none());
+        press(&mut app, &[KeyCode::Char('r')]);
+        assert!(matches!(
+            click(&mut app, "enter rename"),
+            Action::Rename(_, Some(_))
+        ));
+        press(&mut app, &[KeyCode::Char('r')]);
+        assert!(matches!(
+            click(&mut app, "shift+enter"),
+            Action::Rename(_, None)
+        ));
+        press(&mut app, &[KeyCode::Char('n')]);
+        click(&mut app, "esc cancel");
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn folders_and_files_can_be_clicked() {
+        let root = std::env::temp_dir().join(format!("cat-click-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("inner")).unwrap();
+        for n in 10..40 {
+            std::fs::write(root.join(format!("file{n}.md")), "x").unwrap();
+        }
+        let mut app = alpha();
+        app.sessions[0].cwd = root.display().to_string();
+
+        press(&mut app, &[KeyCode::Char('n')]);
+        click(&mut app, "inner/");
+        click(&mut app, "[ use this folder ]");
+        assert!(shows(&mut app, "New agent"));
+        assert!(shows(&mut app, "inner"));
+        press(&mut app, &[KeyCode::Esc]);
+
+        press(&mut app, &[KeyCode::Char('h')]);
+        screen(&mut app);
+        for _ in 0..40 {
+            mouse(&mut app, MouseEventKind::ScrollDown, (60, 10));
+            screen(&mut app);
+        }
+        // The list is scrolled to its end.
+        click(&mut app, "file39.md");
+        assert_eq!(click(&mut app, "enter save"), Action::None);
+        // The overwrite question is the button that answers it.
+        assert!(matches!(
+            click(&mut app, "That file exists."),
+            Action::Handoff(_, path) if path == root.join("file39.md")
+        ));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_table_behind_a_popup_ignores_clicks() {
+        let mut app = alpha();
+        let (row, _) = line_of(&screen(&mut app), "alpha");
+        assert_eq!(click_at(&mut app, (5, row)), Action::Open);
+        press(&mut app, &[KeyCode::Char('?')]);
+        assert_eq!(click_at(&mut app, (5, row)), Action::None);
+        assert!(app.popup.is_some());
     }
 }

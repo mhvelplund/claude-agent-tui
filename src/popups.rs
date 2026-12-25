@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
-    layout::{Constraint, Layout, Rect},
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
@@ -14,61 +14,91 @@ use ratatui::{
 use crate::{
     agents::Session,
     columns::Column,
-    form::{Dropdown, FOCUSED, TextBox},
+    form::{Dropdown, FOCUSED, Hints, TextBox},
     open::Launch,
     picker::{Outcome, Picker},
     settings::{Order, Settings},
     ui::Action,
 };
 
-/// Keys, the hint in the footer (if it has room there) and what the help popup says.
-pub const KEYS: [(&str, &str, &str); 13] = [
-    ("↑ ↓ / j k / wheel", "", "Select a session."),
-    ("Enter / click", "enter open", "Open the session."),
+/// A key, its hint in the footer (if it has room there) with the key that a click on
+/// the hint stands for, and what the help popup says.
+pub const KEYS: [(&str, &str, Option<KeyCode>, &str); 13] = [
+    ("↑ ↓ / j k / wheel", "", None, "Select a session."),
+    (
+        "Enter / click",
+        "enter open",
+        Some(KeyCode::Enter),
+        "Open the session.",
+    ),
     (
         "n",
         "n new",
+        Some(KeyCode::Char('n')),
         "Pick a folder and start a new background agent there.",
     ),
     (
         "h",
         "h handoff",
+        Some(KeyCode::Char('h')),
         "Save a document another agent can continue from, and stop this one.",
     ),
     (
         "p",
         "p peek",
+        Some(KeyCode::Char('p')),
         "Have Haiku sum up the session and how far along it is.",
     ),
     (
         "r",
         "r rename",
+        Some(KeyCode::Char('r')),
         "Rename a background session, or let it pick its own name.",
     ),
-    ("s", "s stop", "Stop the selected background session."),
+    (
+        "s",
+        "s stop",
+        Some(KeyCode::Char('s')),
+        "Stop the selected background session.",
+    ),
     (
         "x / Del",
         "x remove",
-        "Remove the selected background session, without asking first.",
+        Some(KeyCode::Char('x')),
+        "Remove the selected background session. Press twice within a second.",
     ),
     (
         ", / Ctrl+, / AltGr+,",
         ", settings",
+        Some(KeyCode::Char(',')),
         "Choose which columns to show and how to sort.",
     ),
-    ("c", "", "Turn the fire in the background on or off."),
-    ("?", "? help", "Show this list."),
+    ("c", "", None, "Turn the fire in the background on or off."),
+    ("?", "? help", Some(KeyCode::Char('?')), "Show this list."),
     (
         "q / Esc / Ctrl+C",
         "q quit",
+        Some(KeyCode::Char('q')),
         "Quit the dashboard; agents keep running.",
     ),
     (
         "Ctrl+Z",
         "",
+        None,
         "Inside a background session: return to the dashboard.",
     ),
 ];
+
+/// Ctrl+Enter, or Ctrl+J, which is what some terminals send for it.
+pub fn submits(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::ALT)
+        && matches!(key.code, KeyCode::Enter | KeyCode::Char('j'))
+}
+
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
 
 pub enum Popup {
     Text(TextView),
@@ -78,14 +108,14 @@ pub enum Popup {
     NewAgent(NewAgent),
     /// Where to save a session's handoff document.
     Handoff(Box<Session>, Picker),
-    Rename(Box<Session>, TextBox),
+    Rename(Box<Session>, TextBox, Hints),
 }
 
 /// What a popup wants after a key.
 pub enum Reply {
     Stay,
     Close,
-    Switch(Popup),
+    Switch(Box<Popup>),
     /// Close and do this.
     Finish(Action),
     /// Do this and stay open.
@@ -96,7 +126,7 @@ impl Popup {
     pub fn help() -> Self {
         let width = KEYS.map(|(keys, ..)| keys.chars().count());
         let width = width.into_iter().max().unwrap_or(0);
-        let lines = KEYS.map(|(keys, _, what)| format!("{keys:width$}  {what}"));
+        let lines = KEYS.map(|(keys, .., what)| format!("{keys:width$}  {what}"));
         Popup::Text(TextView::new("Keys", lines.join("\n")))
     }
 
@@ -109,12 +139,8 @@ impl Popup {
             Popup::Text(view) => view.on_key(key),
             Popup::Settings(page) => page.on_key(key, settings),
             Popup::NewAgent(form) => form.on_key(key),
-            Popup::Folder(picker) => match picker.on_key(key) {
-                Outcome::Open => Reply::Stay,
-                Outcome::Cancelled => Reply::Close,
-                Outcome::Chosen(folder) => Reply::Switch(Popup::NewAgent(NewAgent::new(folder))),
-            },
-            Popup::Rename(session, name) => {
+            Popup::Folder(picker) => folder_reply(picker.on_key(key)),
+            Popup::Rename(session, name, _) => {
                 // Some terminals send Shift+Enter as Alt+Enter, and some as plain Enter;
                 // there, an empty box does the same.
                 let held = KeyModifiers::SHIFT | KeyModifiers::ALT;
@@ -132,10 +158,50 @@ impl Popup {
                     }
                 }
             }
-            Popup::Handoff(session, picker) => match picker.on_key(key) {
-                Outcome::Open => Reply::Stay,
-                Outcome::Cancelled => Reply::Close,
-                Outcome::Chosen(path) => Reply::Finish(Action::Handoff(session.clone(), path)),
+            Popup::Handoff(session, picker) => handoff_reply(session, picker.on_key(key)),
+        }
+    }
+
+    /// A left click or a turn of the wheel. Clicks outside the popup do nothing.
+    pub fn on_mouse(&mut self, mouse: MouseEvent, settings: &mut Settings) -> Reply {
+        let wheel = match mouse.kind {
+            MouseEventKind::ScrollUp => Some(KeyCode::Up),
+            MouseEventKind::ScrollDown => Some(KeyCode::Down),
+            MouseEventKind::Down(MouseButton::Left) => None,
+            _ => return Reply::Stay,
+        };
+        let at = Position::new(mouse.column, mouse.row);
+        if let Some(code) = wheel {
+            match self {
+                Popup::Text(view) => return view.on_key(press(code)),
+                Popup::Folder(picker) | Popup::Handoff(_, picker) => {
+                    picker.scroll(if code == KeyCode::Up { -1 } else { 1 });
+                }
+                Popup::Settings(page) if page.sort.is_open() || page.order.is_open() => {
+                    return page.on_key(press(code), settings);
+                }
+                Popup::NewAgent(form) if form.model.is_open() || form.mode.is_open() => {
+                    return form.on_key(press(code));
+                }
+                _ => {}
+            }
+            return Reply::Stay;
+        }
+        match self {
+            Popup::Text(view) => match view.hints.at(at) {
+                Some(key) => view.on_key(key),
+                None => Reply::Stay,
+            },
+            Popup::Settings(page) => page.click(at, settings),
+            Popup::NewAgent(form) => form.click(at),
+            Popup::Folder(picker) => folder_reply(picker.click(at)),
+            Popup::Handoff(session, picker) => handoff_reply(session, picker.click(at)),
+            Popup::Rename(_, name, hints) => match hints.at(at) {
+                Some(key) => self.on_key(key, settings),
+                None => {
+                    name.click(at);
+                    Reply::Stay
+                }
             },
         }
     }
@@ -144,13 +210,13 @@ impl Popup {
     pub fn paste(&mut self, text: &str) {
         match self {
             Popup::NewAgent(form) if form.focus == Focus::Prompt => form.prompt.insert(text),
-            Popup::Rename(_, name) => name.insert(text),
+            Popup::Rename(_, name, _) => name.insert(text),
             _ => {}
         }
     }
 
-    /// Whether Tab should be typed rather than move on, if it came with other input.
-    pub fn takes_tabs(&self) -> bool {
+    /// Whether Tab and Ctrl+Enter are pasted text, if they came with other input.
+    pub fn typing_prompt(&self) -> bool {
         matches!(self, Popup::NewAgent(form) if form.focus == Focus::Prompt)
     }
 
@@ -163,13 +229,18 @@ impl Popup {
                 let area = open_box(frame, " Start folder for the new agent ", 76, 20);
                 picker.draw(frame, area);
             }
-            Popup::Rename(session, name) => {
+            Popup::Rename(session, name, hints) => {
                 let title = format!(" Rename {} ", session.name);
                 let area = open_box(frame, &title, 76, 5);
                 let [text, _, foot] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
                 name.draw(frame, text, true);
-                let hint = "enter rename · shift+enter or empty: pick its own · esc cancel";
-                frame.render_widget(Line::from(hint).dim(), foot);
+                let own = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+                let parts = [
+                    ("enter rename".dim(), Some(press(KeyCode::Enter))),
+                    ("shift+enter or empty: pick its own".dim(), Some(own)),
+                    ("esc cancel".dim(), Some(press(KeyCode::Esc))),
+                ];
+                hints.draw(frame, foot, parts);
             }
             Popup::Handoff(session, picker) => {
                 let title = format!(" Save handoff from {} ", session.name);
@@ -177,6 +248,22 @@ impl Popup {
                 picker.draw(frame, area);
             }
         }
+    }
+}
+
+fn folder_reply(outcome: Outcome) -> Reply {
+    match outcome {
+        Outcome::Open => Reply::Stay,
+        Outcome::Cancelled => Reply::Close,
+        Outcome::Chosen(folder) => Reply::Switch(Box::new(Popup::NewAgent(NewAgent::new(folder)))),
+    }
+}
+
+fn handoff_reply(session: &Session, outcome: Outcome) -> Reply {
+    match outcome {
+        Outcome::Open => Reply::Stay,
+        Outcome::Cancelled => Reply::Close,
+        Outcome::Chosen(path) => Reply::Finish(Action::Handoff(Box::new(session.clone()), path)),
     }
 }
 
@@ -197,6 +284,7 @@ pub struct TextView {
     title: String,
     body: String,
     scroll: usize,
+    hints: Hints,
 }
 
 impl TextView {
@@ -205,6 +293,7 @@ impl TextView {
             title: format!(" {title} "),
             body,
             scroll: 0,
+            hints: Hints::default(),
         }
     }
 
@@ -237,12 +326,12 @@ impl TextView {
             .map(|line| Line::from(format!(" {line}")))
             .collect();
         frame.render_widget(Paragraph::new(shown), body);
-        let hint = if scrolls {
-            " ↑/↓ scroll · esc close"
-        } else {
-            " esc close"
-        };
-        frame.render_widget(Line::from(hint).dim(), foot);
+        let mut parts = vec![("esc close".dim(), Some(press(KeyCode::Esc)))];
+        if scrolls {
+            parts.insert(0, ("↑/↓ scroll".dim(), None));
+        }
+        let [_, foot] = Layout::horizontal([Constraint::Length(1), Constraint::Min(0)]).areas(foot);
+        self.hints.draw(frame, foot, parts);
     }
 }
 
@@ -278,6 +367,10 @@ pub struct SettingsPage {
     sort: Dropdown,
     order: Dropdown,
     note: Option<&'static str>,
+    /// Where the checkboxes were last drawn, and how many are scrolled off.
+    boxes: Rect,
+    skip: usize,
+    hints: Hints,
 }
 
 const SORT: usize = Column::ALL.len();
@@ -294,6 +387,9 @@ impl SettingsPage {
                 usize::from(settings.order == Order::Descending),
             ),
             note: None,
+            boxes: Rect::ZERO,
+            skip: 0,
+            hints: Hints::default(),
         }
     }
 
@@ -305,13 +401,7 @@ impl SettingsPage {
             _ => false,
         };
         if used {
-            let sort = Column::ALL[self.sort.selected];
-            let order = [Order::Ascending, Order::Descending][self.order.selected];
-            if (sort, order) == (settings.sort, settings.order) {
-                return Reply::Stay;
-            }
-            (settings.sort, settings.order) = (sort, order);
-            return Reply::Do(Action::SaveSettings);
+            return self.apply(settings);
         }
         match key.code {
             KeyCode::Up | KeyCode::BackTab => self.focus = self.focus.saturating_sub(1),
@@ -324,6 +414,43 @@ impl SettingsPage {
             }
             KeyCode::Esc | KeyCode::Char('q' | ',') => return Reply::Close,
             _ => {}
+        }
+        Reply::Stay
+    }
+
+    /// Takes over what the dropdowns now show.
+    fn apply(&self, settings: &mut Settings) -> Reply {
+        let sort = Column::ALL[self.sort.selected];
+        let order = [Order::Ascending, Order::Descending][self.order.selected];
+        if (sort, order) == (settings.sort, settings.order) {
+            return Reply::Stay;
+        }
+        (settings.sort, settings.order) = (sort, order);
+        Reply::Do(Action::SaveSettings)
+    }
+
+    fn click(&mut self, at: Position, settings: &mut Settings) -> Reply {
+        self.note = None;
+        // An open list covers the rest, so it goes first.
+        let order_first = self.order.is_open();
+        let mut dropdowns = [(SORT, &mut self.sort), (ORDER, &mut self.order)];
+        if order_first {
+            dropdowns.reverse();
+        }
+        let hit = dropdowns
+            .into_iter()
+            .find_map(|(index, dropdown)| dropdown.click(at).then_some(index));
+        if let Some(index) = hit {
+            self.focus = index;
+            return self.apply(settings);
+        }
+        if let Some(key) = self.hints.at(at) {
+            return self.on_key(key, settings);
+        }
+        let index = self.skip + usize::from(at.y.saturating_sub(self.boxes.y));
+        if self.boxes.contains(at) && index < SORT {
+            self.focus = index;
+            return self.on_key(press(KeyCode::Char(' ')), settings);
         }
         Reply::Stay
     }
@@ -350,9 +477,10 @@ impl SettingsPage {
         // Keep the focused box in view on a short screen.
         let skip = (self.focus.min(SORT - 1) + 1).saturating_sub(boxes.height.into());
         frame.render_widget(Paragraph::new(lines.skip(skip).collect::<Vec<_>>()), boxes);
+        (self.boxes, self.skip) = (boxes, skip);
         let fields = [
-            (sort, "Sort by", SORT, &self.sort),
-            (order, "Order", ORDER, &self.order),
+            (sort, "Sort by", SORT, &mut self.sort),
+            (order, "Order", ORDER, &mut self.order),
         ]
         .map(|(line, label, index, dropdown)| {
             let [name, field] =
@@ -361,11 +489,17 @@ impl SettingsPage {
             dropdown.draw(frame, field, self.focus == index);
             (dropdown, field)
         });
-        let hint = match self.note {
-            Some(note) => Line::from(note).yellow(),
-            None => Line::from("↑/↓ move · space change · esc close").dim(),
-        };
-        frame.render_widget(hint, foot);
+        match self.note {
+            Some(note) => self.hints.draw(frame, foot, [(note.yellow(), None)]),
+            None => {
+                let parts = [
+                    ("↑/↓ move".dim(), None),
+                    ("space change".dim(), Some(press(KeyCode::Char(' ')))),
+                    ("esc close".dim(), Some(press(KeyCode::Esc))),
+                ];
+                self.hints.draw(frame, foot, parts);
+            }
+        }
         for (dropdown, field) in fields {
             dropdown.draw_list(frame, field);
         }
@@ -392,6 +526,9 @@ pub struct NewAgent {
     mode: Dropdown,
     focus: Focus,
     note: Option<&'static str>,
+    /// Where the Start button was last drawn.
+    button: Rect,
+    hints: Hints,
 }
 
 impl NewAgent {
@@ -403,11 +540,17 @@ impl NewAgent {
             mode: Dropdown::new(MODES.into(), 0),
             focus: Focus::Prompt,
             note: None,
+            button: Rect::ZERO,
+            hints: Hints::default(),
         }
     }
 
     fn on_key(&mut self, key: KeyEvent) -> Reply {
         self.note = None;
+        // Before the prompt, where any Enter is a new line.
+        if self.focus == Focus::Prompt && submits(key) {
+            return self.start();
+        }
         let used = match self.focus {
             Focus::Prompt => self.prompt.on_key(key),
             Focus::Model => self.model.on_key(key),
@@ -437,21 +580,56 @@ impl NewAgent {
                     Focus::Start => Focus::Mode,
                 }
             }
-            KeyCode::Enter | KeyCode::Char(' ') if start => {
-                let prompt = self.prompt.text().trim().to_string();
-                if prompt.is_empty() {
-                    self.note = Some("Type a prompt first.");
-                    self.focus = Focus::Prompt;
-                } else {
-                    return Reply::Finish(Action::Launch(Launch {
-                        folder: self.folder.clone(),
-                        model: MODELS[self.model.selected],
-                        mode: MODES[self.mode.selected],
-                        prompt,
-                    }));
-                }
-            }
+            KeyCode::Enter | KeyCode::Char(' ') if start => return self.start(),
             _ => {}
+        }
+        Reply::Stay
+    }
+
+    fn start(&mut self) -> Reply {
+        let prompt = self.prompt.text().trim().to_string();
+        if prompt.is_empty() {
+            self.note = Some("Type a prompt first.");
+            self.focus = Focus::Prompt;
+            return Reply::Stay;
+        }
+        Reply::Finish(Action::Launch(Launch {
+            folder: self.folder.clone(),
+            model: MODELS[self.model.selected],
+            mode: MODES[self.mode.selected],
+            prompt,
+        }))
+    }
+
+    fn click(&mut self, at: Position) -> Reply {
+        self.note = None;
+        // An open list covers the rest, so it goes first.
+        let mode_first = self.mode.is_open();
+        let mut dropdowns = [
+            (Focus::Model, &mut self.model),
+            (Focus::Mode, &mut self.mode),
+        ];
+        if mode_first {
+            dropdowns.reverse();
+        }
+        for (focus, dropdown) in dropdowns {
+            if dropdown.click(at) {
+                self.focus = focus;
+                return Reply::Stay;
+            }
+        }
+        match self.hints.at(at) {
+            // Starts from any field, unlike the key.
+            Some(key) if submits(key) => return self.start(),
+            Some(key) => return self.on_key(key),
+            None => {}
+        }
+        if self.button.contains(at) {
+            self.focus = Focus::Start;
+            return self.start();
+        }
+        if self.prompt.click(at) {
+            self.focus = Focus::Prompt;
         }
         Reply::Stay
     }
@@ -489,12 +667,25 @@ impl NewAgent {
         } else {
             Style::new()
         };
-        frame.render_widget(Span::styled("[ Start ]", style), start);
-        let hint = match self.note {
-            Some(note) => Line::from(note).yellow(),
-            None => Line::from("tab next field · enter new line or press · esc cancel").dim(),
+        let button = Span::styled("[ Start ]", style);
+        self.button = Rect {
+            width: (button.width() as u16).min(start.width),
+            ..start
         };
-        frame.render_widget(hint, foot);
+        frame.render_widget(button, start);
+        match self.note {
+            Some(note) => self.hints.draw(frame, foot, [(note.yellow(), None)]),
+            None => {
+                let submit = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+                let parts = [
+                    ("tab next field".dim(), Some(press(KeyCode::Tab))),
+                    ("ctrl+enter start".dim(), Some(submit)),
+                    ("enter new line or press".dim(), Some(press(KeyCode::Enter))),
+                    ("esc cancel".dim(), Some(press(KeyCode::Esc))),
+                ];
+                self.hints.draw(frame, foot, parts);
+            }
+        }
         self.model.draw_list(frame, model);
         self.mode.draw_list(frame, mode);
     }
@@ -511,7 +702,7 @@ pub fn new_agent(selected: Option<&Session>) -> Popup {
 
 pub fn rename(session: &Session) -> Popup {
     let name = TextBox::single(&session.name);
-    Popup::Rename(Box::new(session.clone()), name)
+    Popup::Rename(Box::new(session.clone()), name, Hints::default())
 }
 
 pub fn handoff(session: &Session) -> Popup {

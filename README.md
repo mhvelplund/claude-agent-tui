@@ -33,11 +33,17 @@ cargo install --path .   # then: claude-agent-tui
 | `p`                             | peek: a summary and progress estimate                    |
 | `r`                             | rename the background session                             |
 | `s`                             | `claude stop` the selected background session            |
-| `x` / `Del`                     | `claude rm` it, immediately and without asking           |
+| `x` / `Del`, twice              | `claude rm` it                                           |
 | `,` / `Ctrl+,` / `AltGr+,`      | settings: columns and sorting                            |
 | `c`                             | turn the fire in the background on or off                |
 | `?`                             | show the keys                                            |
 | `q` / `Esc` / `Ctrl+C`          | quit the dashboard                                       |
+
+Removing takes a second press within a second; until then the footer says `x again to remove`.
+
+The mouse works too: the hints at the bottom of the screen and of popups can be clicked, as can `[ Start ]`, the
+dropdowns, the checkboxes and the entries in the folder and file lists. A click in a text box moves the cursor there.
+Clicks outside a popup do nothing.
 
 In a popup, `Esc` closes it. Windows Terminal and VS Code open their own settings with `Ctrl+,`, so use `,` or `AltGr+,`
 there.
@@ -51,7 +57,9 @@ opened. One that ends while the dashboard is open stays listed as stopped, and o
 ## New agent
 
 `n` asks for a folder, then a prompt, a model (`fable`, `opus`, `sonnet` by default, or `haiku`) and a mode: `plan` (the
-default) or `auto`. `Enter` adds a line to the prompt, `Tab` moves on to the model, the mode and `[ Start ]`. The effort
+default) or `auto`. `Ctrl+Enter` starts the agent
+from the prompt, `Enter` adds a line to it, and `Tab` moves on to the model, the mode and `[ Start ]`. Some terminals
+can't tell `Ctrl+Enter` from `Enter`; there, use `[ Start ]`. The effort
 is your Claude Code default. Claude refuses folders you haven't trusted yet; run `claude` there once first.
 
 ## Handoff
