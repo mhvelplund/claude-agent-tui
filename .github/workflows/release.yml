@@ -1,0 +1,115 @@
+name: release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+
+# A re-run must not replace a published zip: winget manifests pin its SHA256.
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      TARGET: x86_64-pc-windows-msvc
+      PACKAGE_ID: mhvelplund.claude-agent-tui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag against Cargo.toml
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:TAG -cne "v$version") {
+            throw "The release is tagged '$env:TAG', but Cargo.toml says version $version, so the tag must be v$version."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "ZIP=claude-agent-tui-v$version-$env:TARGET.zip" >> $env:GITHUB_ENV
+
+      - name: Look for a zip from an earlier run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $assets = @(gh release view $env:TAG --json assets --jq '.assets[].name')
+          "HAS_ZIP=$("$($assets -ccontains $env:ZIP)".ToLower())" >> $env:GITHUB_ENV
+          "HAS_SHA=$("$($assets -ccontains "$env:ZIP.sha256")".ToLower())" >> $env:GITHUB_ENV
+
+      - name: Test and build
+        if: env.HAS_ZIP == 'false'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((Get-Content mise.toml -Raw) -notmatch '(?m)^rust\s*=\s*\{\s*version\s*=\s*"([^"]+)"') {
+            throw "No Rust version found in mise.toml."
+          }
+          $rust = $Matches[1]
+          rustup toolchain install $rust --profile minimal --target $env:TARGET
+          cargo "+$rust" test --locked --target $env:TARGET
+          cargo "+$rust" build --release --locked --target $env:TARGET
+
+      - name: Attach the zip
+        if: env.HAS_ZIP == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Compress-Archive -Path "target/$env:TARGET/release/claude-agent-tui.exe", README.md, LICENSE -DestinationPath $env:ZIP
+          gh release upload $env:TAG $env:ZIP
+
+      - name: Attach the checksum
+        if: env.HAS_SHA == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          # Hash what the release serves, which on a re-run is not a file built here.
+          gh release download $env:TAG --pattern $env:ZIP --dir published
+          $hash = (Get-FileHash "published/$env:ZIP" -Algorithm SHA256).Hash.ToLower()
+          "$hash *$env:ZIP" | Set-Content "$env:ZIP.sha256"
+          gh release upload $env:TAG "$env:ZIP.sha256"
+
+      - name: Submit to winget
+        if: ${{ !github.event.release.prerelease }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # wingetcreate reads the token from here, which keeps it off the command line.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGETCREATE_VERSION: 1.28.1.0
+          WINGETCREATE_SHA256: 63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { throw "The WINGET_TOKEN secret is not set." }
+
+          $title = "New version: $env:PACKAGE_ID version $env:VERSION"
+          $found = gh pr list --repo microsoft/winget-pkgs --state all --search "`"$title`" in:title" --json title,state,url |
+            ConvertFrom-Json |
+            Where-Object { $_.title -ceq $title -and $_.state -ne 'CLOSED' }
+          if ($found) {
+            Write-Host "Already submitted: $($found.url -join ' ')"
+            exit 0
+          }
+
+          $tool = Join-Path $env:RUNNER_TEMP wingetcreate.exe
+          Invoke-WebRequest "https://github.com/microsoft/winget-create/releases/download/v$env:WINGETCREATE_VERSION/wingetcreate.exe" -OutFile $tool
+          if ((Get-FileHash $tool -Algorithm SHA256).Hash -ne $env:WINGETCREATE_SHA256) {
+            throw "wingetcreate.exe does not have the expected SHA256."
+          }
+
+          $repo = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          & $tool update $env:PACKAGE_ID --version $env:VERSION `
+            --urls "$repo/releases/download/$env:TAG/$env:ZIP|x64" `
+            --release-notes-url "$repo/releases/tag/$env:TAG" `
+            --prtitle $title --submit --no-open
