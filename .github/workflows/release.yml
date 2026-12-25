@@ -84,7 +84,7 @@ jobs:
           # Hash what the release serves, which on a re-run is not a file built here.
           gh release download $env:TAG --pattern $env:ZIP --dir published
           $hash = (Get-FileHash "published/$env:ZIP" -Algorithm SHA256).Hash.ToLower()
-          "$hash *$env:ZIP" | Set-Content "$env:ZIP.sha256"
+          "$hash *$env:ZIP`n" | Set-Content "$env:ZIP.sha256" -NoNewline
           gh release upload $env:TAG "$env:ZIP.sha256"
 
       - name: Submit to winget
