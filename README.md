@@ -189,7 +189,10 @@ opened.
 
 - winget submission needs the `WINGET_TOKEN` secret, a classic personal access token with the `public_repo` scope, and
   an earlier version already accepted into winget.
-- A pre-release gets the zip but is not submitted to winget, also if you later turn it into a full release.
+- A pre-release gets the zip but is not submitted to winget.
+- To run the workflow for an existing release, for instance once the first version is accepted into winget, or after
+  turning a pre-release into a full release, use **Actions → release → Run workflow** and give the tag. GitHub only
+  offers to re-run a failed run for 30 days.
 
 ## License
 

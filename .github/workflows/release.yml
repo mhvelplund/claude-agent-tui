@@ -3,24 +3,31 @@ name: release
 on:
   release:
     types: [published]
+  # For a release whose run is too old to re-run: GitHub allows that for 30 days.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of a published release, such as v1.0.0
+        required: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
 
 # A re-run must not replace a published zip: winget manifests pin its SHA256.
 jobs:
   release:
     runs-on: windows-latest
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
       TARGET: x86_64-pc-windows-msvc
       PACKAGE_ID: mhvelplund.claude-agent-tui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
       - name: Check the tag against Cargo.toml
@@ -81,7 +88,6 @@ jobs:
           gh release upload $env:TAG "$env:ZIP.sha256"
 
       - name: Submit to winget
-        if: ${{ !github.event.release.prerelease }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,6 +97,10 @@ jobs:
           WINGETCREATE_SHA256: 63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          if ((gh release view $env:TAG --json isPrerelease --jq .isPrerelease) -eq 'true') {
+            Write-Host "A pre-release is not submitted to winget."
+            exit 0
+          }
           if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { throw "The WINGET_TOKEN secret is not set." }
 
           $title = "New version: $env:PACKAGE_ID version $env:VERSION"
