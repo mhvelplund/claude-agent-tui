@@ -7,14 +7,14 @@ use std::{
 
 use ratatui::{
     Frame,
-    crossterm::event::{KeyCode, KeyEvent},
-    layout::{Constraint, Layout, Rect},
+    crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    layout::{Constraint, Layout, Position, Rect},
     style::Stylize,
     text::Line,
     widgets::{List, ListState},
 };
 
-use crate::form::{FOCUSED, TextBox, typed};
+use crate::form::{FOCUSED, Hints, TextBox, typed};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Entry {
@@ -44,6 +44,9 @@ pub struct Picker {
     /// An existing file that Enter was pressed on once.
     overwrite: Option<PathBuf>,
     note: Option<String>,
+    /// Where the list was last drawn.
+    shown: Rect,
+    hints: Hints,
 }
 
 impl Picker {
@@ -64,6 +67,8 @@ impl Picker {
             name,
             overwrite: None,
             note: None,
+            shown: Rect::ZERO,
+            hints: Hints::default(),
         };
         // The folder may be gone by now; start from what is left of it.
         let start = start.ancestors().find(|p| p.is_dir());
@@ -155,6 +160,30 @@ impl Picker {
             }
         }
         Outcome::Open
+    }
+
+    /// A click on an entry is Enter on it; on a hint, the hint's key.
+    pub fn click(&mut self, at: Position) -> Outcome {
+        if let Some(key) = self.hints.at(at) {
+            return self.on_key(key);
+        }
+        if self.shown.contains(at) {
+            let index = self.list.offset() + usize::from(at.y - self.shown.y);
+            if index < self.entries.len() {
+                self.list.select(Some(index));
+                (self.in_list, self.note, self.overwrite) = (true, None, None);
+                return self.on_list_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            }
+        } else if self.name.as_mut().is_some_and(|name| name.click(at)) {
+            (self.in_list, self.note, self.overwrite) = (false, None, None);
+        }
+        Outcome::Open
+    }
+
+    /// The mouse wheel moves through the list.
+    pub fn scroll(&mut self, delta: isize) {
+        (self.in_list, self.note, self.overwrite) = (true, None, None);
+        self.move_by(delta);
     }
 
     fn on_list_key(&mut self, key: KeyEvent) -> Outcome {
@@ -252,6 +281,7 @@ impl Picker {
             widget = widget.highlight_style(FOCUSED);
         }
         frame.render_stateful_widget(widget, list, &mut self.list);
+        self.shown = list;
 
         if let Some(text) = &mut self.name {
             let [_, line] = Layout::vertical([Constraint::Length(1); 2]).areas(name);
@@ -260,15 +290,37 @@ impl Picker {
             frame.render_widget("File name: ", label);
             text.draw(frame, field, !self.in_list);
         }
-        let hint = match (&self.note, self.name.is_some()) {
-            (Some(note), _) => Line::from(note.as_str()).yellow(),
-            (None, true) if self.in_list => {
-                Line::from("enter open · ← up · tab file name · esc cancel").dim()
-            }
-            (None, true) => Line::from("enter save · tab browse folders · esc cancel").dim(),
-            (None, false) => Line::from("enter open or choose · ← up · esc cancel").dim(),
+        let parts: &[(&str, KeyCode)] = match (self.name.is_some(), self.in_list) {
+            (true, true) => &[
+                ("enter open", KeyCode::Enter),
+                ("← up", KeyCode::Left),
+                ("tab file name", KeyCode::Tab),
+                ("esc cancel", KeyCode::Esc),
+            ],
+            (true, false) => &[
+                ("enter save", KeyCode::Enter),
+                ("tab browse folders", KeyCode::Tab),
+                ("esc cancel", KeyCode::Esc),
+            ],
+            (false, _) => &[
+                ("enter open or choose", KeyCode::Enter),
+                ("← up", KeyCode::Left),
+                ("esc cancel", KeyCode::Esc),
+            ],
         };
-        frame.render_widget(hint, foot);
+        let plain = |code| Some(KeyEvent::new(code, KeyModifiers::NONE));
+        match &self.note {
+            // The question about overwriting is also the button that answers it.
+            Some(note) => {
+                let key = self.overwrite.as_ref().and(plain(KeyCode::Enter));
+                let part = (note.as_str().yellow(), key);
+                self.hints.draw(frame, foot, [part]);
+            }
+            None => {
+                let parts = parts.iter().map(|(text, code)| (text.dim(), plain(*code)));
+                self.hints.draw(frame, foot, parts);
+            }
+        }
     }
 }
 

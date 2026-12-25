@@ -33,11 +33,21 @@ cargo install --path .   # then: claude-agent-tui
 | `p`                             | peek: a summary and progress estimate                    |
 | `r`                             | rename the background session                             |
 | `s`                             | `claude stop` the selected background session            |
-| `x` / `Del`                     | `claude rm` it, immediately and without asking           |
+| `x` / `Del`, twice              | `claude rm` it                                           |
 | `,` / `Ctrl+,` / `AltGr+,`      | settings: columns and sorting                            |
 | `c`                             | turn the fire in the background on or off                |
 | `?`                             | show the keys                                            |
 | `q` / `Esc` / `Ctrl+C`          | quit the dashboard                                       |
+
+Removing takes a second press within a second; until then the footer says `x again to remove`.
+
+The mouse works too: the hints at the bottom of the screen and of popups can be clicked, as can `[ Start ]`, the
+dropdowns, the checkboxes and the entries in the folder and file lists. A click in a text box moves the cursor there.
+Clicks outside a popup do nothing.
+
+The text fields (prompt, new name, file name) edit as in bash: `Ctrl+W` removes the word before the cursor, `Ctrl+U`
+and `Ctrl+K` the line before and after it, and `Ctrl+Y` puts back what was removed. VS Code's terminal keeps `Ctrl+K`
+for itself unless `terminal.integrated.allowChords` is off.
 
 In a popup, `Esc` closes it. Windows Terminal and VS Code open their own settings with `Ctrl+,`, so use `,` or `AltGr+,`
 there.
@@ -51,8 +61,22 @@ opened. One that ends while the dashboard is open stays listed as stopped, and o
 ## New agent
 
 `n` asks for a folder, then a prompt, a model (`fable`, `opus`, `sonnet` by default, or `haiku`) and a mode: `plan` (the
-default) or `auto`. `Enter` adds a line to the prompt, `Tab` moves on to the model, the mode and `[ Start ]`. The effort
+default) or `auto`. `Ctrl+Enter` starts the agent
+from the prompt, `Enter` adds a line to it, and `Tab` moves on to the model, the mode and `[ Start ]`. Some terminals
+can't tell `Ctrl+Enter` from `Enter`; there, use `[ Start ]`. The effort
 is your Claude Code default. Claude refuses folders you haven't trusted yet; run `claude` there once first.
+
+VS Code's terminal is one of them. To make `Ctrl+Enter` work there, add this to its `keybindings.json`
+("Preferences: Open Keyboard Shortcuts (JSON)"):
+
+```json
+{
+  "key": "ctrl+enter",
+  "command": "workbench.action.terminal.sendSequence",
+  "args": { "text": "\n" },
+  "when": "terminalFocus"
+}
+```
 
 ## Handoff
 
@@ -76,7 +100,7 @@ saved, but each peek uses a little of your plan's usage.
 ## Rename
 
 `r` opens a box with the current name. `Enter` sets it. `Shift+Enter`, or `Enter` on an empty box, has the session pick
-its own name, like `/rename` without a name. `Ctrl+U` clears the box. Some terminals can't tell `Shift+Enter` from
+its own name, like `/rename` without a name. `Ctrl+U` clears the text before the cursor. Some terminals can't tell `Shift+Enter` from
 `Enter` unless they are set up for it; Claude Code's `/terminal-setup` does that for VS Code.
 
 A running session is renamed by briefly attaching to it in a hidden terminal and typing `/rename`. That is refused if

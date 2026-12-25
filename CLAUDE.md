@@ -36,6 +36,7 @@ Decisions are kept in pure functions so they can be tested without a terminal or
 - `claude rm` can delete the session's worktree. Never run it on a handoff copy that shares one.
 - `claude -p` runs are listed as interactive sessions while they run. Peeks and quota checks are named `agents::HELPER_NAME` so `build` can drop them.
 - AltGr arrives as Ctrl+Alt on Windows, and a paste as separate key presses: use `form::typed` for text, and keep handling all waiting input before a redraw.
+- A click is turned into the key it stands for (`form::Hints` for the hint rows), and widgets keep their own hit areas from the last draw.
 - Interactive sessions have no job file, and the CLI lists them only while they run. That is why `Tracker` remembers them for the life of the dashboard.
 - The fire (`fire.rs`) is painted over the finished dashboard, before any popup, so popups stay flat black. It skips bold, colored and reversed cells, so give text that must stand out one of those styles; plain and dim text gets a tint. Sparks (`$`) also keep two cells away from any text.
 - `ui::blacken` runs last in `App::draw` and turns `Color::Reset` into fixed grey on black, so buffers in tests never hold `Reset`. The fire needs `Reset` to recognize plain cells, so it must run before.
