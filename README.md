@@ -140,3 +140,7 @@ A `-` means the value isn't available: interactive sessions have no job file, an
 - `claude` must resolve to an executable. On Windows an npm `claude.cmd` shim isn't found; the native installer's
   `claude.exe` is.
 - Only tested on Windows with Claude Code 2.1.357.
+
+## License
+
+[MIT](LICENSE)
