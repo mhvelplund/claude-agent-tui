@@ -44,6 +44,10 @@ Decisions are kept in pure functions so they can be tested without a terminal or
 - Terminal handoff order matters: disable mouse capture (`capture_input`) before raw mode (disabling capture restores a saved console mode), and drain queued input after the child exits.
 - A new status, column or key needs checking in a real terminal too: opening, detaching and mouse input can't be driven from tests.
 
+## Releasing
+
+`README.md` has the steps. `.github/workflows/release.yml` never rebuilds a zip that is already attached to a release: winget manifests pin its SHA256. `wingetcreate update` copies the previous manifest in `microsoft/winget-pkgs`, so a change to the dependencies, command name or description has to be made there by hand. `packaging/winget/` holds only the first, hand-made submission.
+
 ## Design notes
 
 `docs/superpowers/specs/2026-12-23-agent-dashboard-design.md` records the original decisions; later revisions are noted inside it.

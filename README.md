@@ -13,6 +13,18 @@ leaving it brings you back. You can also start agents, peek at them and have the
   <br clear="all">
 </p>
 
+## Install
+
+On Windows x64, once Microsoft has accepted the package into winget:
+
+```powershell
+winget install mhvelplund.claude-agent-tui
+```
+
+Until then, or without winget, unzip the download from the
+[latest release](https://github.com/mhvelplund/claude-agent-tui/releases/latest) and put `claude-agent-tui.exe` on your
+`PATH`. That needs the Microsoft Visual C++ runtime, which winget installs for you.
+
 ## Run
 
 Needs `claude` on your `PATH`.
@@ -164,3 +176,24 @@ A `-` means the value isn't available: interactive sessions have no job file, an
 - `claude` must resolve to an executable. On Windows an npm `claude.cmd` shim isn't found; the native installer's
   `claude.exe` is.
 - Only tested on Windows with Claude Code 2.1.357.
+
+## Releasing
+
+1. Set the new version in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge that to `main`.
+2. Publish a GitHub release with the tag `v<version>`.
+
+The [release workflow](.github/workflows/release.yml) then tests and builds, attaches the zip and its checksum to the
+release, and opens a pull request against `microsoft/winget-pkgs`. The release is public without a download until it
+finishes. Re-running a failed run is safe: a zip that is already attached is reused, and no second pull request is
+opened.
+
+- winget submission needs the `WINGET_TOKEN` secret, a classic personal access token with the `public_repo` scope, and
+  an earlier version already accepted into winget.
+- A pre-release gets the zip but is not submitted to winget.
+- To run the workflow for an existing release, for instance once the first version is accepted into winget, or after
+  turning a pre-release into a full release, use **Actions → release → Run workflow** and give the tag. GitHub only
+  offers to re-run a failed run for 30 days.
+
+## License
+
+[MIT](LICENSE)
