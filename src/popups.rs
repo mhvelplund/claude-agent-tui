@@ -8,7 +8,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, BorderType, Clear, Paragraph},
 };
 
 use crate::{
@@ -272,7 +272,9 @@ fn open_box(frame: &mut Frame, title: &str, width: u16, height: u16) -> Rect {
     let area = frame
         .area()
         .centered(Constraint::Max(width), Constraint::Max(height));
-    let block = Block::bordered().title(title);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(title);
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);

@@ -9,7 +9,7 @@ use ratatui::{
     layout::{Margin, Position, Rect},
     style::{Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, BorderType, Clear, Paragraph},
 };
 
 pub const FOCUSED: Style = Style::new().add_modifier(Modifier::REVERSED);
@@ -416,7 +416,8 @@ impl Dropdown {
         (self.list, self.skip) = (list, skip);
         frame.render_widget(Clear, list);
         frame.render_widget(
-            Paragraph::new(lines.skip(skip).collect::<Vec<_>>()).block(Block::bordered()),
+            Paragraph::new(lines.skip(skip).collect::<Vec<_>>())
+                .block(Block::bordered().border_type(BorderType::Rounded)),
             list,
         );
     }

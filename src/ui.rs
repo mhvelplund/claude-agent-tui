@@ -824,7 +824,7 @@ mod tests {
                 let found = buffer.content.iter().position(|c| c.symbol() == corner);
                 buffer.pos_of(found.unwrap())
             };
-            let ((left, top), (right, bottom)) = (at("┌"), at("┘"));
+            let ((left, top), (right, bottom)) = (at("╭"), at("╯"));
             for y in top..=bottom {
                 for x in left..=right {
                     assert_eq!(buffer[(x, y)].bg, BLACK, "{key} at {x}, {y}");
